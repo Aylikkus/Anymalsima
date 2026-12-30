@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "generation/noise_3d.hpp"
 #include "test.hpp"
@@ -755,4 +757,480 @@ TEST(feature_selector_tree) {
     rule["when"] = {
         {"field", "temperature_c"}, {"gt", 1.0}, {"lte", 1.000000001}};
     invalid("empty temperature");
+}
+
+namespace {
+Json spatialRule(const char* strategy) {
+    auto rule = Json::parse(R"({
+      "topology":"torus","stage":"regional",
+      "when":{"all":[{"field":"land","in":["plains"]}]}
+    })");
+    rule["strategy"] = strategy;
+    return rule;
+}
+
+Json spatialDoc(const char* id, Json rule) {
+    return Json{{"schema_version", 1},
+                {"id", id},
+                {"placement", Json::array({std::move(rule)})}};
+}
+
+World spatialWorld(int width, int height, WorldShape shape,
+                   std::shared_ptr<const features::Catalog> catalog,
+                   uint32_t seed = 17) {
+    World world{};
+    world.width = width;
+    world.height = height;
+    world.setShape(shape);
+    world.generatorVersion = 92;
+    world.featureContext =
+        features::bindContext(std::move(catalog), shape, seed);
+    world.regions.resize(size_t(world.width) * size_t(world.height));
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x) {
+            auto& region = world.regions[size_t(z) * world.width + x];
+            region.coord = {uint32_t(x), uint32_t(z)};
+            region.land = LandType::PLAINS;
+        }
+    return world;
+}
+
+size_t spatialIndex(const World& world, int x, int z) {
+    return size_t(z) * size_t(world.width) + size_t(x);
+}
+
+bool spatialHas(const World& world, int x, int z, const char* key) {
+    return world.regions.at(spatialIndex(world, x, z))
+        .hasFeature(features::Reference(key), world.featureContext.get());
+}
+
+int spatialCount(const World& world, const char* key) {
+    int count = 0;
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x)
+            count += spatialHas(world, x, z, key);
+    return count;
+}
+
+void spatialPublish(World& world) {
+    features::publishRegional(world, features::Stage::Regional,
+                              [] { return false; });
+}
+
+double spatialRoll(int x, int z, uint32_t salt, uint32_t seed = 17) {
+    return SoilGenerator::unit(x, z, seed ^ salt);
+}
+}  // namespace
+
+TEST(feature_spatial_cells) {
+    {
+        auto rule = spatialRule("cell");
+        rule["cell_regions"] = 2;
+        auto world = spatialWorld(5, 3, WorldShape::Torus,
+                                  features::compile({parse(spatialDoc(
+                                      "test:cell", std::move(rule)))}));
+        spatialPublish(world);
+        for (int z = 0; z < 3; ++z)
+            for (int x = 0; x < 5; ++x) {
+                const bool expected =
+                    (x == 0 || x == 2 || x == 4) && (z == 0 || z == 2);
+                EQUAL(spatialHas(world, x, z, "test:cell"), expected,
+                      "clipped cell winner");
+            }
+    }
+    {
+        auto rule = spatialRule("cell");
+        rule["cell_regions"] = 2;
+        rule["roll"] = {{"distribution", "uniform"}, {"salt", 91}, {"lt", 1.}};
+        auto world = spatialWorld(5, 3, WorldShape::Torus,
+                                  features::compile({parse(spatialDoc(
+                                      "test:cell", std::move(rule)))}));
+        spatialPublish(world);
+        std::vector<bool> expected(15, false);
+        for (int z0 = 0; z0 < 3; z0 += 2)
+            for (int x0 = 0; x0 < 5; x0 += 2) {
+                size_t best = size_t(z0) * 5 + x0;
+                double score = spatialRoll(x0, z0, 91);
+                for (int z = z0; z < std::min(z0 + 2, 3); ++z)
+                    for (int x = x0; x < std::min(x0 + 2, 5); ++x) {
+                        const double value = spatialRoll(x, z, 91);
+                        const size_t index = size_t(z) * 5 + x;
+                        if (value < score || (value == score && index < best)) {
+                            score = value;
+                            best = index;
+                        }
+                    }
+                expected[best] = true;
+            }
+        for (size_t i = 0; i < expected.size(); ++i)
+            EQUAL(spatialHas(world, int(i % 5), int(i / 5), "test:cell"),
+                  expected[i], "lowest roll per cell");
+    }
+    {
+        auto rule = spatialRule("cell");
+        rule["cell_regions"] = 64;
+        auto catalog = features::compile(
+            {parse(spatialDoc("test:cell", std::move(rule)))});
+        const double score = spatialRoll(0, 0, 71);
+        CHECK(score > 0. && score < 1.);
+        for (bool pass : {false, true}) {
+            auto doc = Json::parse(catalog->snapshot.front());
+            doc["placement"][0]["when"] =
+                Json::parse(R"({"all":[{"field":"land","in":["plains"]}]})");
+            doc["placement"][0]["roll"] = {
+                {"distribution", "uniform"},
+                {"salt", 71},
+                {"lt", pass ? std::nextafter(score, 1.) : score}};
+            auto world = spatialWorld(2, 2, WorldShape::Torus,
+                                      features::compile({parse(spatialDoc(
+                                          "test:cell", doc["placement"][0]))}));
+            for (int i = 0; i < 4; ++i)
+                world.regions[i].land =
+                    i == 0 ? LandType::PLAINS : LandType::WATER;
+            spatialPublish(world);
+            EQUAL(spatialCount(world, "test:cell"), pass ? 1 : 0,
+                  "strict roll threshold");
+            if (pass) CHECK(spatialHas(world, 0, 0, "test:cell"));
+        }
+    }
+    {
+        constexpr uint32_t salt = 73;
+        double lowest = 2.;
+        size_t best = 0;
+        for (size_t i = 0; i < 15; ++i) {
+            const double score = spatialRoll(int(i % 5), int(i / 5), salt);
+            if (score < lowest) {
+                lowest = score;
+                best = i;
+            }
+        }
+        CHECK(lowest > 0.);
+        auto rule = spatialRule("cell");
+        rule["cell_regions"] = 2;
+        rule["fallback"] = "lowest_roll";
+        rule["roll"] = {
+            {"distribution", "uniform"}, {"salt", salt}, {"lt", lowest}};
+        auto world = spatialWorld(
+            5, 3, WorldShape::Torus,
+            features::compile({parse(spatialDoc("test:cell", rule))}));
+        spatialPublish(world);
+        EQUAL(spatialCount(world, "test:cell"), 1, "one fallback site");
+        CHECK(spatialHas(world, int(best % 5), int(best / 5), "test:cell"));
+
+        rule.erase("fallback");
+        auto strict = spatialWorld(5, 3, WorldShape::Torus,
+                                   features::compile({parse(spatialDoc(
+                                       "test:cell", std::move(rule)))}));
+        spatialPublish(strict);
+        EQUAL(spatialCount(strict, "test:cell"), 0, "no fallback");
+    }
+    {
+        auto rule = spatialRule("site");
+        rule["footprint"] = {{"radius_regions", 1}};
+        rule["write"] = "owner";
+        auto world = spatialWorld(6, 6, WorldShape::Torus,
+                                  features::compile({parse(spatialDoc(
+                                      "test:site", std::move(rule)))}));
+        spatialPublish(world);
+        EQUAL(spatialCount(world, "test:site"), 4, "site tiling");
+        for (int z = 0; z < 6; ++z)
+            for (int x = 0; x < 6; ++x) {
+                const bool expected = (x == 0 || x == 3) && (z == 0 || z == 3);
+                EQUAL(spatialHas(world, x, z, "test:site"), expected,
+                      "site owners");
+            }
+    }
+    {
+        auto first = spatialRule("per_region");
+        first["priority"] = 0;
+        auto second = spatialRule("cell");
+        second["priority"] = 1;
+        second["cell_regions"] = 2;
+        auto world = spatialWorld(
+            5, 3, WorldShape::Torus,
+            features::compile(
+                {parse(spatialDoc("test:first", std::move(first))),
+                 parse(spatialDoc("test:second", std::move(second)))}));
+        auto before = world.featureContext;
+        int calls = 0;
+        features::publishRegional(world, features::Stage::Regional,
+                                  [&] { return ++calls == 4; });
+        EQUAL(calls, 4, "cancel check");
+        CHECK(world.featureContext == before);
+        EQUAL(spatialCount(world, "test:first"), 0, "no partial stage");
+        EQUAL(spatialCount(world, "test:second"), 0, "cancelled spatial scan");
+    }
+}
+
+TEST(feature_spatial_footprints) {
+    for (bool disc : {false, true}) {
+        auto rule = spatialRule("site");
+        rule["when"] =
+            Json::parse(R"({"all":[{"field":"temperature_c","gt":5}]})");
+        rule["footprint"] = {{"radius_regions", 1}};
+        if (disc) rule["shape"] = "disc";
+        auto world = spatialWorld(7, 7, WorldShape::Torus,
+                                  features::compile({parse(spatialDoc(
+                                      "test:mark", std::move(rule)))}));
+        world.regions[spatialIndex(world, 3, 3)].temperature_c = 10;
+        spatialPublish(world);
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const bool expected = !disc || dx * dx + dz * dz <= 1;
+                EQUAL(spatialHas(world, 3 + dx, 3 + dz, "test:mark"), expected,
+                      disc ? "disc footprint" : "square footprint");
+            }
+        EQUAL(spatialCount(world, "test:mark"), disc ? 5 : 9, "footprint size");
+    }
+    {
+        auto rule = spatialRule("site");
+        rule["when"] =
+            Json::parse(R"({"all":[{"field":"temperature_c","gt":5}]})");
+        rule["footprint"] = {{"radius_regions", 1}};
+        auto world = spatialWorld(8, 8, WorldShape::Torus,
+                                  features::compile({parse(spatialDoc(
+                                      "test:mark", std::move(rule)))}));
+        world.regions[spatialIndex(world, 0, 0)].temperature_c = 10;
+        spatialPublish(world);
+        EQUAL(spatialCount(world, "test:mark"), 9, "wrapped footprint");
+        CHECK(spatialHas(world, 7, 7, "test:mark"));
+        CHECK(spatialHas(world, 0, 7, "test:mark"));
+        CHECK(spatialHas(world, 7, 0, "test:mark"));
+    }
+    {
+        auto rule = spatialRule("site");
+        rule["topology"] = "sphere";
+        rule["when"] =
+            Json::parse(R"({"all":[{"field":"temperature_c","gt":5}]})");
+        rule["footprint"] = {{"radius_regions", 1}, {"halo_regions", 1}};
+        rule["exclude_if"] = Json::parse(
+            R"({"neighbor":{"dx":1,"dz":0,"when":{"field":"flow","eq":"e"}}})");
+        auto catalog = features::compile(
+            {parse(spatialDoc("test:spin", std::move(rule)))});
+        auto make = [&] {
+            auto world =
+                spatialWorld(8, 8, WorldShape::SphereOctahedral, catalog);
+            world.regions[spatialIndex(world, 0, 0)].temperature_c = 10;
+            return world;
+        };
+        auto neighbor = make();
+        neighbor.regions[spatialIndex(neighbor, 0, 0)].river.flow =
+            RiverFlowDirection::E;
+        spatialPublish(neighbor);
+        EQUAL(spatialCount(neighbor, "test:spin"), 0,
+              "rotated footprint neighbor");
+
+        auto doc = Json::parse(catalog->snapshot.front());
+        doc["placement"][0]["exclude_if"] =
+            Json::parse(R"({"field":"flow","eq":"w"})");
+        auto turned = features::compile(
+            {parse(spatialDoc("test:spin", doc["placement"][0]))});
+        auto flow = spatialWorld(8, 8, WorldShape::SphereOctahedral, turned);
+        flow.regions[spatialIndex(flow, 0, 0)].temperature_c = 10;
+        flow.regions[spatialIndex(flow, 0, 7)].river.flow =
+            RiverFlowDirection::E;
+        spatialPublish(flow);
+        EQUAL(spatialCount(flow, "test:spin"), 0, "rotated footprint flow");
+
+        auto clear = spatialWorld(8, 8, WorldShape::SphereOctahedral, turned);
+        clear.regions[spatialIndex(clear, 0, 0)].temperature_c = 10;
+        spatialPublish(clear);
+        EQUAL(spatialCount(clear, "test:spin"), 9, "clear rotated footprint");
+        CHECK(spatialHas(clear, 0, 7, "test:spin"));
+    }
+    for (const char* write : {"owner", "members"}) {
+        auto rule = spatialRule("site");
+        rule["footprint"] = {{"radius_regions", 1}};
+        rule["write"] = write;
+        auto world = spatialWorld(6, 6, WorldShape::Torus,
+                                  features::compile({parse(spatialDoc(
+                                      "test:site", std::move(rule)))}));
+        spatialPublish(world);
+        const bool members = std::string_view(write) == "members";
+        EQUAL(spatialCount(world, "test:site"), members ? 36 : 4,
+              "site write mode");
+        for (int z = 0; z < 6; ++z)
+            for (int x = 0; x < 6; ++x) {
+                const bool owner = (x == 0 || x == 3) && (z == 0 || z == 3);
+                EQUAL(spatialHas(world, x, z, "test:site"), members || owner,
+                      "site footprint members");
+            }
+    }
+    {
+        auto first = spatialRule("site");
+        first["priority"] = 0;
+        auto second = spatialRule("site");
+        second["priority"] = 1;
+        second["footprint"] = {{"radius_regions", 1}};
+        second["exclude_if"] =
+            Json::parse(R"({"field":"feature","eq":"test:first"})");
+        auto world = spatialWorld(
+            7, 7, WorldShape::Torus,
+            features::compile(
+                {parse(spatialDoc("test:first", std::move(first))),
+                 parse(spatialDoc("test:second", std::move(second)))}));
+        spatialPublish(world);
+        EQUAL(spatialCount(world, "test:first"), 49, "first fills");
+        EQUAL(spatialCount(world, "test:second"), 0,
+              "exclude_if earlier feature");
+    }
+    {
+        auto burn = spatialRule("site");
+        burn["priority"] = 0;
+        burn["when"] =
+            Json::parse(R"({"all":[{"field":"temperature_c","gt":5}]})");
+        burn["remove_when"] =
+            Json::parse(R"({"field":"feature","eq":"test:c"})");
+        auto check = spatialRule("site");
+        check["priority"] = 1;
+        check["requires_feature"] = "test:b";
+        auto world = spatialWorld(
+            5, 5, WorldShape::Torus,
+            features::compile({parse(spatialDoc("test:b", std::move(burn))),
+                               parse(spatialDoc("test:c", std::move(check)))}));
+        world.regions[spatialIndex(world, 1, 1)].temperature_c = 10;
+        spatialPublish(world);
+        EQUAL(spatialCount(world, "test:c"), 1, "reader sees before removal");
+        CHECK(spatialHas(world, 1, 1, "test:c"));
+        EQUAL(spatialCount(world, "test:b"), 0, "post-pass removal");
+    }
+    {
+        auto rule = spatialRule("site");
+        rule["remove_when"] =
+            Json::parse(R"({"field":"temperature_c","gt":5})");
+        auto world = spatialWorld(4, 3, WorldShape::Torus,
+                                  features::compile({parse(spatialDoc(
+                                      "test:cool", std::move(rule)))}));
+        for (int z = 0; z < 3; ++z)
+            for (int x = 0; x < 4; ++x)
+                world.regions[spatialIndex(world, x, z)].temperature_c =
+                    x >= 2 ? 10.f : 0.f;
+        spatialPublish(world);
+        for (int z = 0; z < 3; ++z)
+            for (int x = 0; x < 4; ++x)
+                EQUAL(spatialHas(world, x, z, "test:cool"), x < 2,
+                      "field removal");
+    }
+}
+
+TEST(feature_spatial_errors) {
+    auto rejectsRule = [](Json doc, std::string reason) {
+        try {
+            features::compile({parse(doc)});
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid spatial rule " + doc.dump());
+    };
+    rejectsRule(spatialDoc("test:bad", spatialRule("grid")),
+                "expected per_region, cell or site");
+    auto extra = [&](const char* key, Json value) {
+        auto rule = spatialRule("per_region");
+        rule[key] = std::move(value);
+        rejectsRule(spatialDoc("test:bad", std::move(rule)),
+                    "requires cell or site strategy");
+    };
+    extra("cell_regions", 2);
+    extra("shape", "square");
+    extra("write", "members");
+    extra("fallback", "none");
+    extra("exclude_if", Json::object());
+    extra("remove_when", Json::object());
+    rejectsRule(spatialDoc("test:bad", spatialRule("cell")),
+                "cell_regions: required");
+    {
+        auto rule = spatialRule("site");
+        rule["cell_regions"] = 2;
+        rejectsRule(spatialDoc("test:bad", std::move(rule)),
+                    "requires cell strategy");
+    }
+    for (int value : {0, 65}) {
+        auto rule = spatialRule("cell");
+        rule["cell_regions"] = value;
+        rejectsRule(spatialDoc("test:bad", std::move(rule)),
+                    "integer out of range");
+    }
+    for (Json value : {Json(1.5), Json("2")}) {
+        auto rule = spatialRule("cell");
+        rule["cell_regions"] = std::move(value);
+        rejectsRule(spatialDoc("test:bad", std::move(rule)),
+                    "expected in-range integer");
+    }
+    auto option = [&](const char* key, Json value, const char* reason) {
+        auto rule = spatialRule("cell");
+        rule["cell_regions"] = 2;
+        rule[key] = std::move(value);
+        rejectsRule(spatialDoc("test:bad", std::move(rule)), reason);
+    };
+    option("shape", "circle", "expected square or disc");
+    option("write", "all", "expected members or owner");
+    option("fallback", "best", "expected none or lowest_roll");
+    option("fallback", "lowest_roll", "requires a roll");
+    option("exclude_if", Json::parse(R"({"field":"nope","eq":1})"),
+           "unknown field nope");
+    option("exclude_if", Json::parse(R"({"field":"feature","eq":"missing:x"})"),
+           "unknown feature missing:x");
+    option("remove_when", Json::parse(R"({"field":"ocean","eq":true})"),
+           "sphere only");
+    option(
+        "exclude_if",
+        Json::parse(
+            R"({"neighbor":{"dx":1,"dz":0,"when":{"field":"flow","eq":"e"}}})"),
+        "placement[0].exclude_if.neighbor.dx: integer out of range");
+    {
+        auto early = spatialRule("site");
+        early["priority"] = 0;
+        early["exclude_if"] =
+            Json::parse(R"({"field":"feature","eq":"test:late"})");
+        auto late = spatialRule("site");
+        late["priority"] = 1;
+        try {
+            features::compile(
+                {parse(spatialDoc("test:early", std::move(early))),
+                 parse(spatialDoc("test:late", std::move(late)))});
+            throw std::runtime_error("forward exclude_if compiled");
+        } catch (const std::runtime_error& e) {
+            const std::string message = e.what();
+            CHECK(message.find("placement[0].exclude_if: forward read of "
+                               "test:late") != std::string::npos);
+        }
+    }
+    {
+        auto early = spatialRule("site");
+        early["remove_when"] =
+            Json::parse(R"({"field":"feature","eq":"test:late"})");
+        auto late = spatialRule("site");
+        late["stage"] = "rare_vegetation";
+        try {
+            features::compile(
+                {parse(spatialDoc("test:early", std::move(early))),
+                 parse(spatialDoc("test:late", std::move(late)))});
+            throw std::runtime_error("forward remove_when compiled");
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(
+                      "placement[0].remove_when: forward read of test:late") !=
+                  std::string::npos);
+        }
+    }
+    {
+        auto reader = spatialRule("site");
+        reader["priority"] = 0;
+        reader["exclude_if"] =
+            Json::parse(R"({"field":"vegetation","eq":"forest"})");
+        auto writer = spatialRule("per_region");
+        writer["priority"] = 1;
+        writer["set_vegetation"] = "none";
+        try {
+            features::compile(
+                {parse(spatialDoc("test:reader", std::move(reader))),
+                 parse(spatialDoc("test:writer", std::move(writer)))});
+            throw std::runtime_error("exclude_if vegetation conflict compiled");
+        } catch (const std::runtime_error& e) {
+            const std::string message = e.what();
+            CHECK(message.find(
+                      "placement[0].exclude_if: vegetation read before write "
+                      "in the same stage: test:writer") != std::string::npos);
+        }
+    }
 }

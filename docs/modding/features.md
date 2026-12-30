@@ -49,8 +49,8 @@ plains one region from water on Torus.
 Use a unique namespace and name separated by one colon, up to 128
 characters total. Each part accepts lowercase ASCII letters, digits and
 underscores. Supply one or two rules, at most one per topology
-(`torus` or `sphere`). The strategy shown above (`per_region`) is the only
-one currently supported. The `regional` stage is the first barrier.
+(`torus` or `sphere`). Each rule uses the `per_region`, `cell` or `site`
+strategy described below. The `regional` stage is the first barrier.
 The `rare_vegetation` stage runs after `regional`, after crater fallback and
 volcano exclusions, and is currently Torus only.
 Each rule writes its own membership and defaults to local reads.
@@ -75,9 +75,59 @@ half-extent of the footprint around its owner and may be 0 through 10 (at most
 a 21×21-region area). `halo_regions` is the extra neighbourhood read around
 that footprint and may be 0 through 2 (at most a 5×5-region halo, matching the
 captured terrain neighborhood). The compiler rejects values outside those
-limits before narrowing them. The current `per_region` strategy still places
-one region at a time; the bounds reserve and validate the final spatial cost
-for candidate strategies and halo captures.
+limits before narrowing them. `per_region` still places one region at a time.
+`cell` and `site` use the footprint for candidate reservations and member
+writes.
+
+## Spatial placement
+
+`cell` and `site` select candidates before writing their members. They accept
+an optional `shape` (`square` by default or `disc`), `write` (`members` by
+default or `owner`), `fallback` (`none` by default or `lowest_roll`), and the
+optional `exclude_if` and `remove_when` conditions described below. These
+fields are rejected on `per_region`.
+
+```json
+{
+  "strategy": "cell",
+  "cell_regions": 4,
+  "footprint": {"radius_regions": 1, "halo_regions": 1},
+  "when": {"all": [{"field": "land", "in": ["plains"]}]},
+  "roll": {"distribution": "uniform", "salt": 12345, "lt": 0.05},
+  "shape": "disc",
+  "write": "members",
+  "fallback": "lowest_roll",
+  "exclude_if": {"field": "flow_strength", "gt": 0}
+}
+```
+
+`cell` requires `cell_regions` from 1 through 64. The canonical map is
+partitioned into cells of that size, clipped at the right and bottom edges,
+and each cell accepts at most one candidate whose footprint is available.
+Lower rolls win inside a cell; exact ties prefer the lower canonical row
+(z then x). Without `roll`, the first eligible candidate in canonical scan
+order wins. `site` omits `cell_regions` and scans every canonical region in
+row order, accepting each eligible candidate whose footprint does not overlap
+a previously accepted candidate of the same rule.
+
+`footprint.radius_regions` is the square or disc half-extent around a
+candidate owner. Footprint offsets use the signed topology images, including
+wrapping and Sphere rotations, and candidate cells still clip at the canonical
+map bounds. A full footprint is reserved even with `"write":"owner"`, which
+writes only the owner's membership while `members` writes every footprint
+region.
+
+`roll` applies to the candidate owner. A candidate passes when its hash is
+strictly below `lt`. With `"fallback":"lowest_roll"`, if no candidate passes
+anywhere, the lowest eligible roll still writes; `fallback` requires `roll`.
+`exclude_if` is evaluated on every image of the candidate's footprint; if any
+image matches, the candidate is rejected. `remove_when` runs after all rules
+in the stage complete. All removals evaluate against the same completed
+memberships before any are cleared, remove only this rule's membership, and
+leave vegetation and earlier clears unchanged. A `remove_when` condition may
+refer to another feature written earlier or later in the same stage.
+`exclude_if` follows the normal ordering rules and may read an earlier rule's
+membership. Both conditions use the declared halo for neighbor tests.
 
 ## Conditions
 

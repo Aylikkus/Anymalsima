@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "serialization/serializable_api.hpp"
+#include "spatial.hpp"
 
 namespace features {
 namespace {
@@ -413,12 +414,12 @@ Footprint footprint(Field item) {
 Placement placement(Field rule) {
     rule.object({"topology", "stage", "strategy", "priority", "footprint",
                  "when", "requires_feature", "excludes_feature", "noise",
-                 "roll", "clears_features", "set_vegetation"});
+                 "roll", "clears_features", "set_vegetation", "cell_regions",
+                 "shape", "write", "fallback", "exclude_if", "remove_when"});
     Placement p{};
     p.topology = topology(rule.get("topology"));
     p.stage = features::stage(rule.get("stage"), p.topology);
-    if (rule.get("strategy").value != "per_region")
-        fail(rule.path + ".strategy", "expected per_region");
+    auto strategy = rule.get("strategy").text();
     if (rule.value.contains("priority"))
         p.priority =
             int16_t(rule.get("priority").integer(INT16_MIN, INT16_MAX));
@@ -456,6 +457,41 @@ Placement placement(Field rule) {
     int budget = 128;
     p.when = predicate(rule.get("when"), p.topology, p.footprint.haloRegions,
                        budget);
+    if (strategy == "per_region") {
+        for (auto key : {"cell_regions", "shape", "write", "fallback",
+                         "exclude_if", "remove_when"})
+            if (rule.value.contains(key))
+                fail(rule.get(key).path, "requires cell or site strategy");
+        return p;
+    }
+    if (strategy != "cell" && strategy != "site")
+        fail(rule.path + ".strategy", "expected per_region, cell or site");
+    auto spec = std::make_shared<Spatial>();
+    if (strategy == "cell")
+        spec->cell = rule.get("cell_regions").integer(1, 64);
+    else if (rule.value.contains("cell_regions"))
+        fail(rule.path + ".cell_regions", "requires cell strategy");
+    auto option = [&](std::string key, std::string first, std::string second) {
+        if (!rule.value.contains(key)) return false;
+        auto value = rule.get(key);
+        if (value.value == first) return false;
+        if (value.value == second) return true;
+        fail(value.path, "expected " + first + " or " + second);
+    };
+    spec->disc = option("shape", "square", "disc");
+    spec->members = !option("write", "members", "owner");
+    spec->fallback = option("fallback", "none", "lowest_roll");
+    if (spec->fallback && !p.roll)
+        fail(rule.path + ".fallback", "requires a roll");
+    auto condition = [&](const char* key) {
+        return predicate(rule.get(key), p.topology, p.footprint.haloRegions,
+                         budget);
+    };
+    if (rule.value.contains("exclude_if"))
+        spec->excludeIf = condition("exclude_if");
+    if (rule.value.contains("remove_when"))
+        spec->removeWhen = condition("remove_when");
+    p.spatial = std::move(spec);
     return p;
 }
 
@@ -659,6 +695,11 @@ Definition parse(std::string file, std::string_view source) {
         root["kind"] = "feature";
         for (auto& rule : root.at("placement")) {
             if (!rule.contains("priority")) rule["priority"] = 0;
+            if (rule.at("strategy") != "per_region") {
+                if (!rule.contains("shape")) rule["shape"] = "square";
+                if (!rule.contains("write")) rule["write"] = "members";
+                if (!rule.contains("fallback")) rule["fallback"] = "none";
+            }
             auto& footprint = rule["footprint"];
             for (auto name : {"halo_regions", "radius_regions"})
                 if (!footprint.contains(name)) footprint[name] = 0;

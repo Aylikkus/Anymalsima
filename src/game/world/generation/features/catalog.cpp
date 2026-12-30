@@ -10,6 +10,7 @@
 #include "core/assets_api.hpp"
 #include "items/block.hpp"
 #include "items/material.hpp"
+#include "spatial.hpp"
 #include "world/generation/region.hpp"
 
 namespace features {
@@ -374,13 +375,21 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
     // a reader before a writer would make the result depend on an accidental
     // priority or lexical ordering rather than the declared stage sequence.
     for (Id id : order) {
-        if (!writers[id]->when.reads(Test::Vegetation)) continue;
+        const auto& spec = writers[id]->spatial;
+        std::string_view path = "when";
+        bool vegetation = writers[id]->when.reads(Test::Vegetation);
+        if (!vegetation && spec && spec->excludeIf &&
+            spec->excludeIf->reads(Test::Vegetation)) {
+            vegetation = true;
+            path = "exclude_if";
+        }
+        if (!vegetation) continue;
         for (Id other : order) {
             if (other == id || !writers[other]->vegetationWrite ||
                 writers[other]->stage != writers[id]->stage)
                 continue;
             if (!before(other, id))
-                error(definitions[id], placementPath(id, "when"),
+                error(definitions[id], placementPath(id, path),
                       "vegetation read before write in the same stage: " +
                           keys[other]);
         }
@@ -394,9 +403,10 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
         rule.prerequisite = reads[id];
         rule.footprint = writer.footprint;
         rule.when = writer.when;
+        std::string_view path = "when";
         auto bind = [&](auto&& visit, Predicate& p, bool neighbor) -> void {
             auto invalid = [&](std::string reason) {
-                error(definitions[id], placementPath(id, "when"),
+                error(definitions[id], placementPath(id, path),
                       reason + " " + p.key);
             };
             if (p.test == Test::Feature) {
@@ -413,6 +423,9 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
             }
             for (Id target : p.ids) {
                 if (!writers[target]) invalid("no writer on this topology for");
+                if (path == "remove_when" && !neighbor &&
+                    writers[target]->stage == writer.stage)
+                    continue;
                 if (!before(target, id) ||
                     (neighbor && writers[target]->stage == writer.stage))
                     invalid("forward read of");
@@ -426,6 +439,14 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
                 visit(visit, child, neighbor || p.test == Test::Neighbor);
         };
         bind(bind, rule.when, false);
+        if (writer.spatial) {
+            auto spec = std::make_shared<Spatial>(*writer.spatial);
+            path = "exclude_if";
+            if (spec->excludeIf) bind(bind, *spec->excludeIf, false);
+            path = "remove_when";
+            if (spec->removeWhen) bind(bind, *spec->removeWhen, false);
+            rule.spatial = std::move(spec);
+        }
         rule.exclude = writer.exclude;
         rule.vegetationWrite = writer.vegetationWrite;
         rule.clearFeatures = clears[id];

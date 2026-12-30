@@ -9,6 +9,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/definition.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/catalog.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/regional.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/spatial.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/load.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/soil_effects.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
@@ -285,6 +286,9 @@ set(world_cases
     feature_tag_errors
     feature_regional_evaluation
     feature_selector_tree
+    feature_spatial_cells
+    feature_spatial_footprints
+    feature_spatial_errors
     feature_shipped_thresholds
     feature_shipped_override
     feature_regional_errors

@@ -49,11 +49,14 @@ class RegionalEvaluator {
                             Stage through = LastStage);
     bool contains(Id id) const { return membership.at(id) != 0; }
 
-    // Seed scratch membership from the previous barrier, then publish the
-    // compatibility flags and collect the extra keys for this region.
-    void place(Region& region, bool ocean, Stage stage, Members& result);
+    void publish(World& target, Stage stage,
+                 const std::function<bool()>& cancelled);
 
    private:
+    void load(const Region& region, const Pool& pool);
+    bool eligible(const Rule& rule, const Region& region, bool ocean);
+    void write(const Rule& rule, Region& region, bool match);
+    void collect(Region& region, Members& result);
     void apply(const Rule& rule, Region& region, bool ocean);
     const World& world;
     const std::vector<bool>* oceans;
