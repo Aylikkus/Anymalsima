@@ -123,112 +123,180 @@ std::optional<VegetationType> vegetationValue(std::string_view name) {
     return static_cast<VegetationType>(it - names);
 }
 
-Predicate predicate(Field when, WorldShape shape) {
-    when.object({"all"});
-    auto all = when.get("all");
-    Predicate result;
-    const auto count = all.count(8);
-    for (size_t i = 0; i < count; ++i) {
-        auto test = all.at(i);
-        auto field = test.get("field");
-        auto name = field.text();
-        if (name == "land") {
-            test.object({"field", "in"});
-            if (result.land) fail(test.path, "duplicate land");
-            auto& mask = result.land.emplace();
-            auto list = test.get("in");
-            static constexpr std::string_view names[] = {
-                "deep_water", "water",     "shore", "plains",
-                "hills",      "mountains", "peak",  "depression"};
-            static_assert(std::size(names) == size_t(LandType::DEPRESSION) + 1);
-            const auto length = list.count(std::size(names));
-            for (size_t j = 0; j < length; ++j) {
-                auto item = list.at(j);
-                auto it = std::ranges::find(names, item.text());
-                if (it == std::end(names)) fail(item.path, "unknown land type");
-                auto index = it - names;
-                if (mask.test(index)) fail(item.path, "duplicate land type");
-                mask.set(index);
+Predicate predicate(Field node, WorldShape shape, int halo, int& budget,
+                    bool neighbor = false) {
+    if (--budget < 0) fail(node.path, "condition exceeds 128 nodes");
+    Predicate p;
+    for (std::string op : {"all", "any"}) {
+        if (!node.value.contains(op)) continue;
+        node.object({op});
+        p.test = op == "all" ? Test::All : Test::Any;
+        auto terms = node.get(op);
+        const auto count = terms.count(32);
+        for (size_t i = 0; i < count; ++i) {
+            auto item = terms.at(i);
+            auto child = predicate(item, shape, halo, budget, neighbor);
+            // Merge direct bounds in a conjunction so contradictions are
+            // caught after rounding to the actual field precision.
+            if (p.test == Test::All && child.test >= Test::Land) {
+                auto it =
+                    std::ranges::find(p.children, child.test, &Predicate::test);
+                if (it != p.children.end()) {
+                    auto name = item.get("field").text();
+                    if (child.test < Test::Height ||
+                        (std::isfinite(it->low) && std::isfinite(child.low)) ||
+                        (std::isfinite(it->high) && std::isfinite(child.high)))
+                        fail(item.path, "duplicate " + name + " bound");
+                    it->low = std::max(it->low, child.low);
+                    it->high = std::min(it->high, child.high);
+                    if (it->low > it->high)
+                        fail(item.path, "empty " + name + " interval");
+                    continue;
+                }
             }
-        } else if (name == "water_distance") {
-            test.object({"field", "eq"});
-            if (result.waterDistance)
-                fail(test.path, "duplicate water distance");
-            result.waterDistance = test.get("eq").integer(0, INT_MAX);
-        } else if (name == "ocean") {
-            test.object({"field", "eq"});
-            if (shape != WorldShape::SphereOctahedral)
-                fail(field.path, "sphere only");
-            if (result.ocean) fail(test.path, "duplicate ocean");
-            auto eq = test.get("eq");
-            if (!eq.value.is_boolean()) fail(eq.path, "expected boolean");
-            result.ocean = eq.value.get<bool>();
-        } else if (name == "vegetation") {
-            test.object({"field", "eq", "in"});
-            bool single = test.value.contains("eq");
-            if (single == test.value.contains("in"))
-                fail(test.path, "expected one of eq or in");
-            if (result.vegetation) fail(test.path, "duplicate vegetation");
-            std::bitset<5> mask;
-            auto add = [&](Field item) {
-                auto parsed = vegetationValue(item.text());
-                if (!parsed) fail(item.path, "unknown vegetation");
-                auto index = size_t(*parsed);
-                if (mask.test(index)) fail(item.path, "duplicate vegetation");
-                mask.set(index);
-            };
-            if (single) {
-                add(test.get("eq"));
-            } else {
-                auto list = test.get("in");
-                const auto length =
-                    list.count(size_t(VegetationType::RAINFOREST) + 1);
-                for (size_t j = 0; j < length; ++j) add(list.at(j));
-            }
-            result.vegetation = mask;
-        } else if (name == "humidity") {
-            test.object({"field", "lt", "gt"});
-            bool above = test.value.contains("gt");
-            if (above == test.value.contains("lt"))
-                fail(test.path, "expected one of gt or lt");
-            auto& bound = above ? result.humidityAbove : result.humidityBelow;
-            if (bound) fail(test.path, "duplicate humidity bound");
-            auto limit = test.get(above ? "gt" : "lt");
-            float threshold = limit.scalar("humidity fraction");
-            if (above ? threshold < 0 || threshold >= 1
-                      : threshold <= 0 || limit.value.get<double>() > 1)
-                fail(limit.path, "humidity limit outside usable range");
-            bound = threshold;
-            if (result.humidityAbove && result.humidityBelow &&
-                std::nextafter(*result.humidityAbove, 1.f) >=
-                    *result.humidityBelow)
-                fail(test.path, "empty humidity interval");
-        } else if (name == "temperature_c") {
-            test.object({"field", "gt", "gte", "lt"});
-            bool inclusive = test.value.contains("gte");
-            bool below = test.value.contains("lt");
-            if (inclusive + below + test.value.contains("gt") != 1)
-                fail(test.path, "expected one of gt, gte or lt");
-            auto& bound =
-                below ? result.temperatureBelow : result.temperatureAbove;
-            if (bound) fail(test.path, "duplicate temperature bound");
-            bound = test.get(below       ? "lt"
-                             : inclusive ? "gte"
-                                         : "gt")
-                        .scalar("degrees Celsius");
-            if (!below) result.inclusiveLower = inclusive;
-            if (result.temperatureAbove && result.temperatureBelow &&
-                (result.inclusiveLower
-                     ? *result.temperatureAbove
-                     : std::nextafter(*result.temperatureAbove, INFINITY)) >=
-                    *result.temperatureBelow)
-                fail(test.path, "empty temperature interval");
-        } else
-            fail(field.path, "unknown field " + name);
+            p.children.push_back(std::move(child));
+        }
+        return p;
     }
-    return result;
-}
+    if (node.value.contains("not")) {
+        node.object({"not"});
+        p.test = Test::Not;
+        p.children.push_back(
+            predicate(node.get("not"), shape, halo, budget, neighbor));
+        return p;
+    }
+    if (node.value.contains("neighbor")) {
+        if (neighbor) fail(node.path, "nested neighbor");
+        node.object({"neighbor"});
+        auto n = node.get("neighbor");
+        n.object({"dx", "dz", "when"});
+        p.test = Test::Neighbor;
+        p.dx = n.get("dx").integer(-halo, halo);
+        p.dz = n.get("dz").integer(-halo, halo);
+        if (!p.dx && !p.dz) fail(n.path, "expected nonzero offset");
+        p.children.push_back(
+            predicate(n.get("when"), shape, halo, budget, true));
+        return p;
+    }
+    auto field = node.get("field");
+    auto name = field.text();
+    if (name == "feature" || name == "tag") {
+        node.object({"field", "eq"});
+        p.test = name == "feature" ? Test::Feature : Test::Tag;
+        p.key = p.test == Test::Feature ? node.get("eq").key()
+                                        : node.get("eq").tag();
+        return p;
+    }
+    if (name == "ocean") {
+        node.object({"field", "eq"});
+        if (shape != WorldShape::SphereOctahedral)
+            fail(field.path, "sphere only");
+        auto eq = node.get("eq");
+        if (!eq.value.is_boolean()) fail(eq.path, "expected boolean");
+        p.test = Test::Ocean;
+        p.mask.set(eq.value.get<bool>());
+        return p;
+    }
+    auto enumeration = [&](Test test,
+                           std::initializer_list<std::string_view> values) {
+        p.test = test;
+        node.object({"field", "eq", "in"});
+        auto add = [&](Field item) {
+            auto it = std::ranges::find(values, item.text());
+            if (it == values.end()) fail(item.path, "unknown " + name);
+            size_t bit = it - values.begin();
+            if (p.mask.test(bit)) fail(item.path, "duplicate " + name);
+            p.mask.set(bit);
+        };
+        bool single = node.value.contains("eq");
+        if (single == node.value.contains("in"))
+            fail(node.path, "expected one of eq or in");
+        if (single)
+            add(node.get("eq"));
+        else {
+            auto list = node.get("in");
+            auto count = list.count(values.size());
+            for (size_t i = 0; i < count; ++i) add(list.at(i));
+        }
+        return p;
+    };
+    if (name == "land")
+        return enumeration(Test::Land,
+                           {"deep_water", "water", "shore", "plains", "hills",
+                            "mountains", "peak", "depression"});
+    if (name == "vegetation")
+        return enumeration(Test::Vegetation,
+                           {"none", "grass", "shrub", "forest", "rainforest"});
+    if (name == "biome")
+        return enumeration(Test::Biome,
+                           {"polar", "tundra", "temperate", "subtropical",
+                            "tropical", "scorching"});
+    if (name == "crust")
+        return enumeration(Test::Crust,
+                           {"continental", "oceanic", "transitional"});
+    if (name == "flow")
+        return enumeration(
+            Test::Flow, {"none", "nw", "n", "ne", "e", "se", "s", "sw", "w"});
 
+    if (name == "height")
+        p.test = Test::Height;
+    else if (name == "elevation_m")
+        p.test = Test::Elevation;
+    else if (name == "water_distance")
+        p.test = Test::WaterDistance;
+    else if (name == "temperature_c")
+        p.test = Test::Temperature;
+    else if (name == "humidity")
+        p.test = Test::Humidity;
+    else if (name == "flow_strength")
+        p.test = Test::Strength;
+    else
+        fail(field.path, "unknown field " + name);
+    node.object({"field", "eq", "gt", "gte", "lt", "lte"});
+    const bool integer =
+        p.test == Test::Elevation || p.test == Test::WaterDistance;
+    p.low = -INFINITY;
+    p.high = INFINITY;
+    for (std::string op : {"eq", "gt", "gte", "lt", "lte"}) {
+        if (!node.value.contains(op)) continue;
+        auto limit = node.get(op);
+        double value;
+        if (integer)
+            value =
+                limit.integer(p.test == Test::Elevation ? INT_MIN : 0, INT_MAX);
+        else {
+            value =
+                limit.scalar(p.test == Test::Temperature ? "degrees Celsius"
+                                                         : name + " fraction");
+            if (p.test == Test::Humidity || p.test == Test::Height) {
+                double raw = limit.value.get<double>();
+                if (raw < 0 || raw > 1 || (op == "gt" && value == 1) ||
+                    (op == "lt" && value == 0))
+                    fail(limit.path, name + " limit outside usable range");
+            }
+        }
+        if (op == "eq" || op.front() == 'g') {
+            if (std::isfinite(p.low))
+                fail(limit.path, "duplicate " + name + " lower bound");
+            p.low = op != "gt" ? value
+                    : integer  ? value + 1
+                               : std::nextafter(float(value), INFINITY);
+        }
+        if (op == "eq" || op.front() == 'l') {
+            if (std::isfinite(p.high))
+                fail(limit.path, "duplicate " + name + " upper bound");
+            p.high = op != "lt" ? value
+                     : integer  ? value - 1
+                                : std::nextafter(float(value), -INFINITY);
+        }
+    }
+    if (node.value.size() == 1) fail(node.path, "missing comparison");
+    if (p.low > p.high || p.low == INFINITY || p.high == -INFINITY ||
+        (integer && (p.low > INT_MAX ||
+                     p.high < (p.test == Test::Elevation ? INT_MIN : 0))))
+        fail(node.path, "empty " + name + " interval");
+    return p;
+}
 WorldShape topology(Field shape) {
     if (shape.value == "torus") return WorldShape::Torus;
     if (shape.value == "sphere") return WorldShape::SphereOctahedral;
@@ -385,7 +453,9 @@ Placement placement(Field rule) {
     if (rule.value.contains("noise"))
         p.noise = noiseCondition(rule.get("noise"), p.topology);
     if (rule.value.contains("roll")) p.roll = rollCondition(rule.get("roll"));
-    p.when = predicate(rule.get("when"), p.topology);
+    int budget = 128;
+    p.when = predicate(rule.get("when"), p.topology, p.footprint.haloRegions,
+                       budget);
     return p;
 }
 

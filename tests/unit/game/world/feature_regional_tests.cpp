@@ -671,3 +671,88 @@ TEST(feature_key_filters) {
     r.addFeature(FeatureMask::LAKE);
     CHECK(!SoilGenerator::allowed(soil, r, false, &context));
 }
+
+TEST(feature_selector_tree) {
+    auto source = denseDefinition();
+    source["tags"] = {"wooded"};
+    auto follower = denseDefinition();
+    follower["id"] = "test:reader";
+    auto& rule = follower["placement"][0];
+    rule["priority"] = 1;
+    rule["footprint"] = {{"halo_regions", 1}};
+    rule["when"] = Json::parse(R"({"all":[
+        {"field":"feature","eq":"test:dense"},
+        {"field":"tag","eq":"wooded"},
+        {"not":{"field":"biome","in":["polar","tundra"]}},
+        {"any":[{"field":"height","gt":0.9},{"field":"elevation_m","gte":-4,"lt":2}]},
+        {"field":"crust","eq":"continental"},
+        {"field":"humidity","gte":0.3,"lte":0.7},
+        {"field":"flow_strength","eq":0.5},
+        {"field":"water_distance","gt":1,"lte":3},
+        {"neighbor":{"dx":-1,"dz":0,"when":{"field":"flow","eq":"e"}}}
+    ]})");
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto topology = shape == WorldShape::Torus ? "torus" : "sphere";
+        rule["topology"] = topology;
+        source["placement"][0]["topology"] = topology;
+        auto world =
+            torusContext(features::compile({parse(follower), parse(source)}));
+        world.setShape(shape);
+        world.featureContext =
+            features::bindContext(world.featureContext->catalog, shape, 17);
+        world.generatorVersion = 92;
+        world.regions.resize(64 * 64);
+        auto& edge = world.regions[world.isSphere() ? 63 * 64 : 63];
+        edge.river.flow =
+            world.isSphere() ? RiverFlowDirection::W : RiverFlowDirection::E;
+        features::RegionalEvaluator evaluator(world);
+        Region r{};
+        r.land = LandType::PLAINS;
+        r.biome = BiomeType::TEMPERATE;
+        r.crust = CrustType::CONTINENTAL;
+        r.land_height_sea_m = -4;
+        r.humidity = .3f;
+        r.river.strength = .5f;
+        r.water_distance = 3;
+        auto selected = [&] {
+            evaluator.evaluate(r, false);
+            return evaluator.contains(1);
+        };
+        CHECK(selected());
+        r.humidity = .7f;
+        CHECK(selected());
+        r.humidity = std::nextafter(.7f, 1.f);
+        CHECK(!selected());
+        r.humidity = .5f;
+        r.land_height_sea_m = 2;
+        CHECK(!selected());
+        r.height = 1.f;
+        CHECK(selected());
+        r.biome = BiomeType::POLAR;
+        CHECK(!selected());
+        r.biome = BiomeType::TROPICAL;
+        r.land = LandType::HILLS;
+        CHECK(!selected());
+    }
+    auto invalid = [&](std::string reason) {
+        try {
+            features::compile({parse(source), parse(follower)});
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid selector");
+    };
+    rule["priority"] = -1;
+    invalid("forward read");
+    rule["priority"] = 1;
+    rule["when"]["all"][1]["eq"] = "unknown";
+    invalid("unknown tag");
+    rule["footprint"]["halo_regions"] = 0;
+    invalid("integer out of range");
+    rule["when"] = {{"field", "elevation_m"}, {"lt", INT_MIN}};
+    invalid("empty elevation_m");
+    rule["when"] = {
+        {"field", "temperature_c"}, {"gt", 1.0}, {"lte", 1.000000001}};
+    invalid("empty temperature");
+}

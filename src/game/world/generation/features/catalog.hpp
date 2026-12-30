@@ -32,6 +32,7 @@ struct Rule {
     std::optional<Id> prerequisite;
     Footprint footprint;
     Predicate when;
+    std::shared_ptr<const Spatial> spatial;
     std::optional<BoundNoise> noise;
     std::optional<Roll> roll;
     std::vector<Id> clearFeatures;

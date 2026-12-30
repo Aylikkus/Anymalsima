@@ -85,8 +85,98 @@ double RegionalNoise::sample(Id field, int x, int z) {
     return value;
 }
 
-RegionalEvaluator::RegionalEvaluator(const World& world)
-    : noise(world),
+namespace {
+struct Input {
+    const Region& region;
+    bool ocean;
+    std::span<const uint8_t> membership{};
+    const World* world = nullptr;
+    const std::vector<bool>* oceans = nullptr;
+    bool rotated = false;
+};
+
+bool matches(const Predicate& p, const Input& input) {
+    auto child = [&](const Predicate& term) { return matches(term, input); };
+    auto range = [&](double value) {
+        return value >= p.low && value <= p.high;
+    };
+    const auto& r = input.region;
+    switch (p.test) {
+        case Test::All:
+            return std::ranges::all_of(p.children, child);
+        case Test::Any:
+            return std::ranges::any_of(p.children, child);
+        case Test::Not:
+            return !child(p.children.front());
+        case Test::Feature:
+        case Test::Tag:
+            return std::ranges::any_of(p.ids, [&](Id id) {
+                if (!input.membership.empty()) return input.membership[id] != 0;
+                if (!input.world)
+                    throw std::logic_error("missing membership input");
+                const auto& context = *input.world->featureContext;
+                return context.pool.contains(r.features,
+                                             context.catalog->references[id]);
+            });
+        case Test::Neighbor: {
+            if (!input.world) throw std::logic_error("missing neighbor input");
+            const auto& w = *input.world;
+            auto image = w.topology().canonicalRegion(
+                int64_t(r.coord.x) + p.dx, int64_t(r.coord.y) + p.dz);
+            if (image.canonicalZ < 0 || image.canonicalZ >= w.height)
+                return false;
+            size_t i = size_t(image.canonicalZ) * w.width + image.canonicalX;
+            bool ocean =
+                input.oceans && !input.oceans->empty() && input.oceans->at(i);
+            return matches(p.children.front(),
+                           {w.regions.at(i),
+                            ocean,
+                            {},
+                            &w,
+                            input.oceans,
+                            image.turn == SurfaceTurn::Rotate180});
+        }
+        case Test::Land:
+            return p.mask.test(size_t(r.land));
+        case Test::Vegetation:
+            return p.mask.test(size_t(r.vegetation));
+        case Test::Biome:
+            return p.mask.test(size_t(r.biome));
+        case Test::Crust:
+            return p.mask.test(size_t(r.crust));
+        case Test::Flow: {
+            size_t direction = size_t(r.river.flow);
+            if (input.rotated && direction) direction = 1 + (direction + 3) % 8;
+            return p.mask.test(direction);
+        }
+        case Test::Ocean:
+            return p.mask.test(input.ocean);
+        case Test::Height:
+            return range(r.height);
+        case Test::Elevation:
+            return range(r.land_height_sea_m);
+        case Test::WaterDistance:
+            return range(r.water_distance);
+        case Test::Temperature:
+            return range(r.temperature_c);
+        case Test::Humidity:
+            return range(r.humidity);
+        case Test::Strength:
+            return range(r.river.strength);
+    }
+    throw std::logic_error("invalid regional predicate");
+}
+}  // namespace
+
+bool Rule::matchesFields(const Region& region, bool ocean) const {
+    return matches(when, {region, ocean});
+}
+
+RegionalEvaluator::RegionalEvaluator(const World& world,
+                                     const std::vector<bool>* oceans)
+    : world(world),
+      oceans(oceans),
+      noise(world),
       context(world.featureContext),
       membership(context->catalog->keys.size()) {}
 
@@ -103,7 +193,8 @@ VegetationType RegionalEvaluator::evaluate(Region region, bool ocean,
 }
 
 void RegionalEvaluator::apply(const Rule& rule, Region& region, bool ocean) {
-    bool match = rule.matchesFields(region, ocean);
+    bool match =
+        matches(rule.when, {region, ocean, membership, &world, oceans});
     if (match && rule.prerequisite)
         match = contains(*rule.prerequisite) != rule.exclude;
     if (match && rule.noise)
@@ -155,7 +246,7 @@ void publishExtensions(World& world, Stage stage,
     };
     std::vector<Candidate> candidates;
     candidates.reserve(world.regions.size());
-    RegionalEvaluator evaluator(world);
+    RegionalEvaluator evaluator(world, &ocean);
     Builder builder;
     Members members;
     for (size_t i = 0; i < world.regions.size(); ++i) {

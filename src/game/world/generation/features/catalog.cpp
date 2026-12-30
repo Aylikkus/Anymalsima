@@ -42,21 +42,11 @@ uint8_t Catalog::materialBlock(Id feature, MaterialRole role) const {
     return 0;
 }
 
-bool Rule::matchesFields(const Region& region, bool ocean) const {
-    return (!when.land || when.land->test(size_t(region.land))) &&
-           (!when.waterDistance ||
-            region.water_distance == *when.waterDistance) &&
-           (!when.temperatureAbove ||
-            (when.inclusiveLower
-                 ? region.temperature_c >= *when.temperatureAbove
-                 : region.temperature_c > *when.temperatureAbove)) &&
-           (!when.temperatureBelow ||
-            region.temperature_c < *when.temperatureBelow) &&
-           (!when.vegetation ||
-            when.vegetation->test(size_t(region.vegetation))) &&
-           (!when.humidityAbove || region.humidity > *when.humidityAbove) &&
-           (!when.humidityBelow || region.humidity < *when.humidityBelow) &&
-           (!when.ocean || ocean == *when.ocean);
+bool Predicate::reads(Test field) const {
+    return test == field ||
+           std::ranges::any_of(children, [&](const Predicate& child) {
+               return child.reads(field);
+           });
 }
 
 namespace {
@@ -384,7 +374,7 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
     // a reader before a writer would make the result depend on an accidental
     // priority or lexical ordering rather than the declared stage sequence.
     for (Id id : order) {
-        if (!writers[id]->when.vegetation) continue;
+        if (!writers[id]->when.reads(Test::Vegetation)) continue;
         for (Id other : order) {
             if (other == id || !writers[other]->vegetationWrite ||
                 writers[other]->stage != writers[id]->stage)
@@ -404,6 +394,38 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
         rule.prerequisite = reads[id];
         rule.footprint = writer.footprint;
         rule.when = writer.when;
+        auto bind = [&](auto&& visit, Predicate& p, bool neighbor) -> void {
+            auto invalid = [&](std::string reason) {
+                error(definitions[id], placementPath(id, "when"),
+                      reason + " " + p.key);
+            };
+            if (p.test == Test::Feature) {
+                auto it = std::ranges::lower_bound(keys, p.key);
+                if (it == keys.end() || *it != p.key)
+                    invalid("unknown feature");
+                p.ids.push_back(Id(it - keys.begin()));
+            } else if (p.test == Test::Tag) {
+                auto tag = catalog.findTag(p.key);
+                if (!tag) invalid("unknown tag");
+                for (Id target : catalog.taggedFeatures(*tag))
+                    if (writers[target]) p.ids.push_back(target);
+                if (p.ids.empty()) invalid("no writer on this topology for");
+            }
+            for (Id target : p.ids) {
+                if (!writers[target]) invalid("no writer on this topology for");
+                if (!before(target, id) ||
+                    (neighbor && writers[target]->stage == writer.stage))
+                    invalid("forward read of");
+                for (Id other : order)
+                    if (other != id && writers[other]->stage == writer.stage &&
+                        std::ranges::find(clears[other], target) !=
+                            clears[other].end())
+                        invalid("reads feature cleared in the same stage:");
+            }
+            for (auto& child : p.children)
+                visit(visit, child, neighbor || p.test == Test::Neighbor);
+        };
+        bind(bind, rule.when, false);
         rule.exclude = writer.exclude;
         rule.vegetationWrite = writer.vegetationWrite;
         rule.clearFeatures = clears[id];

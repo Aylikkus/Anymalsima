@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bitset>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -31,19 +32,42 @@ struct Footprint {
     int footprintArea() const { return footprintSpan() * footprintSpan(); }
 };
 
-// Conjunction of independent tests on the candidate region.
-struct Predicate {
-    std::optional<std::bitset<8>> land;
-    std::optional<int> waterDistance;
-    std::optional<float> temperatureAbove;
-    bool inclusiveLower = false;
-    std::optional<float> temperatureBelow;
-    std::optional<std::bitset<5>> vegetation;
-    std::optional<float> humidityAbove;
-    std::optional<float> humidityBelow;
-    std::optional<bool> ocean;
+enum class Test : uint8_t {
+    All,
+    Any,
+    Not,
+    Neighbor,
+    Feature,
+    Tag,
+    Land,
+    Vegetation,
+    Biome,
+    Crust,
+    Flow,
+    Ocean,
+    Height,
+    Elevation,
+    WaterDistance,
+    Temperature,
+    Humidity,
+    Strength
 };
 
+// Integer bounds stay exact in double. Float limits are rounded at parse
+// time, including the next representable value for strict comparisons.
+struct Predicate {
+    Test test = Test::All;
+    std::vector<Predicate> children;
+    std::bitset<9> mask;
+    double low = 0, high = 0;
+    int dx = 0, dz = 0;
+    std::string key;
+    std::vector<uint16_t> ids;
+
+    bool reads(Test field) const;
+};
+
+struct Spatial;
 struct RollDefinition {
     uint32_t salt;
     double below;
@@ -103,6 +127,7 @@ struct Placement {
     int16_t priority = 0;
     Footprint footprint;
     Predicate when;
+    std::shared_ptr<const Spatial> spatial;
     std::optional<std::string> requiresFeature;
     std::optional<NoiseCondition> noise;
     std::optional<RollDefinition> roll;

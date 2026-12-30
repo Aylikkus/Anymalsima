@@ -48,11 +48,11 @@ TEST(feature_schema) {
     EQUAL(d.key, "mod:shore", "key");
     auto& p = d.placement.at(0);
     EQUAL(p.priority, -32768, "priority");
-    CHECK(p.when.land->test(size_t(LandType::PLAINS)));
-    CHECK(p.when.land->test(size_t(LandType::SHORE)));
-    CHECK(!p.when.land->test(size_t(LandType::WATER)));
-    CHECK(p.when.temperatureAbove == -5.f);
-    CHECK(p.when.waterDistance == 1);
+    CHECK(p.when.children.at(0).mask.test(size_t(LandType::PLAINS)));
+    CHECK(p.when.children.at(0).mask.test(size_t(LandType::SHORE)));
+    CHECK(!p.when.children.at(0).mask.test(size_t(LandType::WATER)));
+    CHECK(p.when.children.at(2).low == std::nextafter(-5.f, INFINITY));
+    CHECK(p.when.children.at(1).low == 1 && p.when.children.at(1).high == 1);
 }
 TEST(feature_humidity) {
     auto input = [](std::string limit) {

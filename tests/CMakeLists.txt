@@ -278,6 +278,7 @@ set(world_cases
     feature_tags
     feature_tag_errors
     feature_regional_evaluation
+    feature_selector_tree
     feature_regional_errors
     feature_stage_rolls
     feature_effect_writes

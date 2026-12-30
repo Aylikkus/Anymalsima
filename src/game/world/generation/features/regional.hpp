@@ -42,7 +42,8 @@ class RegionalNoise {
 // Scratch results are valid until the next evaluation on this worker.
 class RegionalEvaluator {
    public:
-    explicit RegionalEvaluator(const World& world);
+    explicit RegionalEvaluator(const World& world,
+                               const std::vector<bool>* oceans = nullptr);
     // Runs every stage through `through`, starting from empty memberships.
     VegetationType evaluate(Region region, bool ocean,
                             Stage through = LastStage);
@@ -54,6 +55,8 @@ class RegionalEvaluator {
 
    private:
     void apply(const Rule& rule, Region& region, bool ocean);
+    const World& world;
+    const std::vector<bool>* oceans;
     RegionalNoise noise;
     std::shared_ptr<const Context> context;
     std::vector<uint8_t> membership;

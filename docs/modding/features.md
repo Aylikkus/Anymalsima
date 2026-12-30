@@ -73,19 +73,45 @@ limits before narrowing them. The current `per_region` strategy still places
 one region at a time; the bounds reserve and validate the final spatial cost
 for candidate strategies and halo captures.
 
-All listed tests must pass. Include at least one. Use each test once.
+## Conditions
 
-- `land` accepts a nonempty `in` list without repeats. Choose from
-  `deep_water`, `water`, `shore`, `plains`, `hills`, `mountains`, `peak` and
-  `depression`.
-- `water_distance` accepts integer `eq` in regions, 0 through 2147483647.
-- `temperature_c` accepts `gt`, inclusive `gte` or `lt` in degrees Celsius, rounded
-  to single precision. Use separate tests for lower and upper limits.
-- `humidity` accepts strict `gt` in [0, 1) or `lt` in (0, 1]. Use
-  `0.6` for 60%. The comparison uses single precision.
-- `vegetation` accepts `eq` with one of `none`, `grass`, `shrub`, `forest` or
-  `rainforest`, or `in` with a nonempty list without repeats of those names.
-- `ocean` accepts boolean `eq` on sphere only, from the sphere ocean mask.
+A `when` can be one test or a tree of `all`, `any` and `not`. Each group
+takes 1–32 children, except `not` which takes one object. Use at most
+128 nodes. For example, this selects low ground near flowing water.
+Set `footprint.halo_regions` to at least 1.
+
+```json
+{"all":[
+  {"field":"elevation_m","gte":-4,"lt":2},
+  {"any":[
+    {"field":"flow_strength","gt":0},
+    {"neighbor":{"dx":-1,"dz":0,"when":{"not":{"field":"flow","eq":"none"}}}}
+  ]}
+]}
+```
+
+Numeric tests take `eq`, a lower bound (`gt` or `gte`), an upper bound
+(`lt` or `lte`), or both bounds. Use signed 32-bit integers for
+`elevation_m` relative to sea level and nonnegative integers for
+`water_distance` in regions. Other fields use single precision.
+Use `temperature_c` in degrees Celsius, `humidity` and `height` in [0, 1],
+and `flow_strength` for the river generator's strength value.
+
+Use `eq` for one name or `in` for a nonempty list of distinct names.
+
+- `land` accepts deep_water, water, shore, plains, hills, mountains, peak or depression.
+- `biome` accepts polar, tundra, temperate, subtropical, tropical or scorching.
+- `crust` accepts continental, oceanic or transitional.
+- `vegetation` accepts none, grass, shrub, forest or rainforest.
+- `flow` accepts none, nw, n, ne, e, se, s, sw or w.
+
+Use boolean `eq` for the Sphere-only `ocean` mask. Use string `eq` for
+`feature` (a namespaced key) or `tag` (any matching membership). All
+participating writers must precede the reader. A neighbor uses a nonzero
+signed region offset within the declared halo. Its fields come from the
+start of the stage, including vegetation. Membership reads there require
+an earlier stage. Sphere folds rotate flow into the reader's frame.
+Neighbors cannot nest.
 
 Unknown fields and duplicate keys are errors. Diagnostics identify the
 file, ID when available and field path. Array indices start at zero.
@@ -99,7 +125,7 @@ feature ID text. To require an earlier membership on the same region, add
 `"requires_feature": "example:coast"` alongside `when`. The referenced rule
 must exist on that topology and precede this one (an earlier stage, or an
 earlier rule in the same stage). Use `excludes_feature` instead to require
-absence. A rule can read one membership at most. Missing writers, forward
+absence. These two shorthand fields are mutually exclusive. Missing writers, forward
 reads and cycles fail compilation. Omit the field for an independent rule.
 
 A later rule can clear earlier features on a match with an ordered array:
