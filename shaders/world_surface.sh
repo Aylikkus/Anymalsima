@@ -582,6 +582,12 @@ float surfaceCoverNoise(vec2 p)
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// Shared by the soil overlay and blades growing out of it.
+vec3 surfaceCoverTint(vec2 position, vec3 tint)
+{
+    return tint * (0.88 + 0.24 * surfaceCoverNoise(position * (14.0 / 128.0)));
+}
+
 // Coverage of a top face.
 float surfaceCoverTop(float density, float alpha)
 {
@@ -606,8 +612,7 @@ void surfaceApplyCover(vec3 position, vec3 geometric, float layer,
                        vec4 overlay, float coverage, vec3 coverTint,
                        inout vec3 color, inout vec3 normal)
 {
-    vec3 tint = coverTint
-        * (0.88 + 0.24 * surfaceCoverNoise(position.xz * (14.0 / 128.0)));
+    vec3 tint = surfaceCoverTint(position.xz, coverTint);
     color = mix(color, overlay.rgb * tint, coverage);
     normal = normalize(mix(normal, surfaceNormal(position, geometric, layer),
                            coverage));

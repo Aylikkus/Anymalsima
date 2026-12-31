@@ -53,6 +53,19 @@ void main()
     color = hueShift(color, (seed * 2.0 - 1.0) * v_params.y * 6.2831853);
     color *= 1.0 + (fract(seed * 7.13) * 2.0 - 1.0) * v_params.z;
     color = mix(color, dry, v_light.z);
+#ifdef DENSE_GRASS
+    // Keep the light/dark pattern of individual blades and a little tip
+    // pigment, but take the field colour from the local cover gradient.
+    ground = surfaceCoverTint(v_position.xz + u_world_eye.xz, ground);
+    float value = dot(color, vec3(0.3, 0.59, 0.11));
+    vec3 blade = mix(ground * (value * 1.87), color, 0.22 * height);
+    // As the ribbons thin out, approach the painted overlay's average
+    // reflectance and upward lighting before the last silhouettes fade.
+    // Use projected size so the transition also looks gradual at eye level.
+    float canopy = 1.0 - smoothstep(0.02, 0.16, 1.0 / max(distanceToEye, 1.0));
+    color = mix(blade, ground * 0.76, canopy * 0.94);
+    vec3 normal = normalize(mix(v_normal, vec3(0.0, 1.0, 0.0), canopy));
+#else
     // Lean toward the ground's hue (plants and grass share a hue family),
     // and darken toward the ground colour at the root.
     float luma = dot(color, vec3(0.3, 0.59, 0.11));
@@ -64,6 +77,7 @@ void main()
         color = mix(ground * 0.7, color, smoothstep(0.0, 0.3, height));
 
     vec3 normal = normalize(v_normal);
+#endif
     vec3 toEye = normalize(-v_position);
     // Cards light from the side facing the viewer.
     if (v_params.w < 0.5 && dot(normal, toEye) < 0.0) normal = -normal;
@@ -84,6 +98,9 @@ void main()
                             far, 0.0, sun, v_sky_exposure);
     // Translucency: sunlight through leaves seen against the sun.
     float back = max(dot(-toEye, sun), 0.0);
+#ifdef DENSE_GRASS
+    back *= 1.0 - canopy;
+#endif
     lit += color * v_params.x * light.x * surfaceDaylight(sun)
          * surfaceDirectSun(sun) * (0.15 + 0.85 * back * back) * 0.3;
     gl_FragColor = vec4(surfaceFog(v_position, lit, sun), 1.0);
