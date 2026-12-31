@@ -351,3 +351,7 @@ mesh and vertex program share FloraRenderer's main-thread culling, light,
 upload budget and draw scheduling. A tile uses 64 transient bytes. Layouts
 are cached by shape and seed. Compound cells are skipped. The two inventory
 items temporarily reuse firewood and berry models. SPIR-V generation passed.
+
+4. The Walk probe supplies a signed camera-relative cylinder. Pressure fades
+over 10–15 m. The vertex shader compiles with pinned roots and no simulation
+writes. Walking and bridge checks remain visual tests.

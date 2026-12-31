@@ -14,6 +14,7 @@
 #include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/light_renderer.hpp"
 
+class GroundedProbe;
 class SkyHeightMap;
 
 // Main-thread GPU side of plants (docs/handoff/flora.md, sections 5 and 6).
@@ -48,7 +49,8 @@ class FloraRenderer {
     // the world clock exists).
     void render(RenderTarget& target, const Camera& camera,
                 const Frustum& frustum, LightRenderer& lights, double now,
-                double today, ShaderProperty& water);
+                double today, ShaderProperty& water,
+                const GroundedProbe* probe = nullptr);
 
     // The map must outlive the renderer.
     void setSkyLight(SkyHeightMap& map);
@@ -92,6 +94,7 @@ class FloraRenderer {
     const MeshEntry* mesh(uint32_t key, int& budget);
     void rebuild(const ChunkCoord& coord, ChunkPlants& cache, double today);
     void rebuildGrass(const ChunkCoord& coord, ChunkPlants& cache);
+    ShaderProperty contact, body;
     std::string grassShader = "grass";
     void invalidate(const ChunkCoord& coord);
 

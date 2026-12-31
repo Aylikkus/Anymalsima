@@ -4043,7 +4043,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Flora draw");
         floraRenderer->render(target, displayedCamera, frustum, *lightRenderer,
-                              now, clock.days(), water);
+                              now, clock.days(), water, probe ? &*probe : nullptr);
     }
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Tree draw");

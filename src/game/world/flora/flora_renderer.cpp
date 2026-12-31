@@ -9,6 +9,7 @@
 #include "world/flora/foliage_light.hpp"
 #include "world/flora/grass_mesh.hpp"
 #include "world/generation/ground_cover_climate.hpp"
+#include "world/grounded_probe.hpp"
 
 namespace {
 // Plant meshes built per frame, and chunk instance caches rebuilt per frame.
@@ -28,6 +29,9 @@ FloraRenderer::FloraRenderer(ChunkManager& chunks, const IAssets& assets,
     albedo.initTexture("u_texture_array", 0, assets.getFoliageAlbedoArray());
     normals.initTexture("u_normal_array", 1, assets.getFoliageNormalArray());
     eyeUniform.initVec4("u_world_eye", {0, 0, 0, 4096});
+    contact.initVec4("u_grass_contact", {0, 0, 0, 0});
+    body.initVec4("u_grass_body",
+                  {GroundedProbe::Radius, GroundedProbe::Height, 0, 0});
     params.initVec4("u_foliage", {0, 1, 0, 0});
     if (assets.hasStorage<Flora>())
         for (const auto& f : assets.getStorage<Flora>().items)
@@ -268,7 +272,8 @@ void FloraRenderer::rebuildGrass(const ChunkCoord& coord, ChunkPlants& cache) {
 
 void FloraRenderer::render(RenderTarget& target, const Camera& camera,
                            const Frustum& frustum, LightRenderer& lights,
-                           double now, double today, ShaderProperty& water) {
+                           double now, double today, ShaderProperty& water,
+                           const GroundedProbe* probe) {
     ANYM_PROFILE_ZONE_NAMED("Flora/Render");
     const auto started = std::chrono::steady_clock::now();
     drawn = calls = 0;
@@ -287,6 +292,12 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     }
     // Eye in double, as relativeTransform computes it.
     const auto [ex, ey, ez] = camera.eyeD();
+    if (probe) {
+        const auto feet = probe->feetD();
+        contact.setVec4(
+            {float(feet.x - ex), float(feet.y - ey), float(feet.z - ez), 1});
+    } else
+        contact.setVec4({0, 0, 0, 0});
     const WorldWrap wrap = chunks.wrap();
     const int tallest = std::max(1, chunks.floraSpecies().maxHeight());
     const double reach = FadeEnd + Chunk::SIZE_X;
@@ -427,9 +438,14 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             v[16] = in.plant->diffuse;
             v[17] = v[18] = v[19] = 0;
         }
+        auto uniforms = base;
+        if (grassDraw) {
+            uniforms.push_back(&contact);
+            uniforms.push_back(&body);
+        }
         target.drawInstanced(
             entry->gpu.get(), grassDraw ? &grassShader : &shader,
-            std::vector(base), true, relativeTransform(camera, ex, ey, ez),
+            std::move(uniforms), true, relativeTransform(camera, ex, ey, ez),
             DrawLayer::GAME, &buffer);
         drawn += count;
         ++calls;

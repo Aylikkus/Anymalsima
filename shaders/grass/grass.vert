@@ -7,6 +7,8 @@ $output v_position, v_normal, v_uv, v_params, v_color0, v_color1, v_light, v_gro
 #include "../torus_sun.sh"
 
 // Per patch: base/sign, height/density/seed/diffuse, ground, light/fades.
+uniform vec4 u_grass_contact; // signed feet relative to the eye, active
+uniform vec4 u_grass_body; // radius, height
 uniform vec4 u_world_eye;
 uniform vec4 u_foliage;
 uniform vec4 u_sphere_sun;
@@ -26,6 +28,17 @@ void main()
     vec2 lean = vec2(-axis.y, axis.x);
     vec2 bend = lean * (a_texcoord1.y + a_texcoord1.z * t)
         + i_data0.w * vec2(1.0, 0.35) * a_color1.y * (0.1 + gust * 0.36 + flutter * 0.06) * t;
+    // Both ribbon edges share this root and pressure. A bridge between
+    // the grass and the walker excludes the blade by vertical separation.
+    vec3 delta = root - u_grass_contact.xyz;
+    float d = length(delta.xz);
+    float pressure = u_grass_contact.w * a_color1.z
+        * step(-h, delta.y) * step(delta.y, u_grass_body.y)
+        * (1.0 - smoothstep(0.04, u_grass_body.x + 0.18, d))
+        * (1.0 - smoothstep(10.0, 15.0, length(root)));
+    vec2 away = d > 0.0001 ? delta.xz / d : lean;
+    bend = mix(bend, away * 0.96, pressure * t);
+    bend *= min(1.0, 0.97 / max(length(bend), 0.001));
     vec3 rel = root;
     rel.xz += h * t * bend + axis * (2.0 * a_texcoord0.x - 1.0) * a_texcoord1.x;
     rel.y += h * t * sqrt(max(0.05, 1.0 - dot(bend, bend)));
