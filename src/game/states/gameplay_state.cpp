@@ -635,10 +635,12 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     treeRenderer->setSkyLight(*skyMap);
     treeRenderer->setBlockLight(blockLight.get());
     treeRenderer->setVoxelLandmarks(terrainLod->drawsStructureVoxels());
-    // Trees hand their wood over to blocks only where render() draws them.
-    treeRenderer->setChunkDrawn([this](const ChunkCoord& c) {
+    // Foliage hands over to the terrain LOD with the chunks render() draws.
+    const auto chunkDrawn = [this](const ChunkCoord& c) {
         return terrainLod->drawsChunk(c) && chunkManager->hasUploadedMesh(c);
-    });
+    };
+    floraRenderer->setChunkDrawn(chunkDrawn);
+    treeRenderer->setChunkDrawn(chunkDrawn);
     editor = std::make_unique<WorldEditor>(*chunkManager, sunLight.get(),
                                            context.assets->getStorage<Block>());
     editor->setEnvironmentRemoval([this](TilePos pos, auto id) {

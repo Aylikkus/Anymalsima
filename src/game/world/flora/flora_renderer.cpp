@@ -335,7 +335,9 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             images[key].push_back(image);
         }
     }
-    const float ends[] = {18 * grassScale, 50 * grassScale, 120 * grassScale};
+    const float ends[] = {std::min(18 * grassScale, grassReach),
+                          std::min(50 * grassScale, grassReach),
+                          std::min(120 * grassScale, grassReach)};
     struct DrawImage {
         double ox, oz, signX, signZ;
         bool rotate;
@@ -350,6 +352,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     std::vector<VisibleChunk> visibleChunks;
     std::vector<size_t> pending;
     for (auto& [coord, cache] : caches) {
+        if (chunkDrawn && !chunkDrawn(coord)) continue;
         const double canonicalX = double(coord.x) * Chunk::SIZE_X;
         const double canonicalZ = double(coord.z) * Chunk::SIZE_Z;
         const double oy = double(coord.y) * Chunk::SIZE_Y;

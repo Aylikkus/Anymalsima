@@ -282,12 +282,18 @@ class TerrainLodManager {
     size_t resident = 0, uploaded = 0;
     int detailX = 0, detailZ = 0;
     static constexpr int DetailSize = 32;
+    // Canopy lift fades in over this distance outside detailed chunks, so
+    // the detailed ground and distant meadow meet without a lifted step.
+    static constexpr float CanopyFadeTiles = 16.0f;
     std::array<uint8_t, DetailSize * DetailSize * 4> coverage{};
     uint64_t groundCoverageUploaded = UINT64_MAX;
     uint64_t waterCoverageUploaded = UINT64_MAX;
     int uploadedDetailX = 0, uploadedDetailZ = 0;
     bgfx::TextureHandle detailMap = BGFX_INVALID_HANDLE;
-    ShaderProperty detailUniform, detailOrigin, textureArray, fogUniform;
+    // Linear-filtered signed distance to the detailed region, 0.5 = edge.
+    bgfx::TextureHandle canopyMap = BGFX_INVALID_HANDLE;
+    ShaderProperty detailUniform, canopyUniform, detailOrigin, textureArray,
+        fogUniform;
     // Oriented sphere image frames for patch and join draws (step 6).
     ImageFrameUniforms imageFrames;
     SurfaceSunUniforms surfaceSuns;

@@ -105,3 +105,9 @@ root, ribbon axis and length in POSITION and NORMAL. Four instance vec4s
 supply the patch transform, growth, cover, tint, lighting and fade limits.
 Solid terrain LOD vertices store canopy lift in tangent Z. Only the vertex
 program raises them, so CPU terrain and water use the original heights.
+`terrain_lod.vert` scales that lift by a linear-filtered signed-distance
+map (`u_canopy_map`, stage 10; 0.5 is the detailed-column edge) over
+`u_detail_origin.w` tiles, so the canopy starts at ground level on the
+hand-over seam. The LOD cover uses the same world-space top projection and
+painted-cover colour as `block.frag`; do not add a separate canopy tint or
+the detail/LOD boundary returns as a colour ring.

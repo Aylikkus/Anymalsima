@@ -74,7 +74,10 @@ over as columns leave the retained ring. Surface summaries are cached independen
 mesh layout, with at most four new summaries sampled per frame.
 
 A coverage texture masks all LOD resolutions under detailed chunks, including
-the owning side of vertical faces. Indexed vertical joins close the boundary
+the owning side of vertical faces. A linear-filtered signed-distance texture
+from the same window fades the grass canopy lift in over `CanopyFadeTiles`
+outside detailed columns, while detailed grass blade bands finish fading
+before the hand-over radius. Indexed vertical joins close the boundary
 between detailed columns and the active coarse mesh. Joins use the actual LOD
 triangulation of the patches drawn this frame; only drawn patches inside the
 detail window trigger a rebuild. Empty uploaded meshes count as completed

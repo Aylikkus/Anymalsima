@@ -105,9 +105,16 @@ TerrainLodManager::TerrainLodManager(const World& world, IAssets& assets,
     if (!bgfx::isValid(detailMap))
         throw std::runtime_error(
             "Cannot create terrain detail coverage texture");
+    canopyMap = bgfx::createTexture2D(
+        DetailSize, DetailSize, false, 1, bgfx::TextureFormat::RGBA8,
+        BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    if (!bgfx::isValid(canopyMap))
+        throw std::runtime_error("Cannot create terrain canopy fade texture");
     detailUniform.initTexture("u_detail_map", 2, detailMap);
+    canopyUniform.initTexture("u_canopy_map", 10, canopyMap);
     shadowDetail.initTexture("u_detail_map", 0, detailMap);
-    detailOrigin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
+    detailOrigin.initVec4("u_detail_origin",
+                          {0, 0, DetailSize * 16, CanopyFadeTiles});
     for (auto& origin : shadowOrigins)
         origin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
     fogUniform.initVec4("u_world_eye", {0, 0, 0, rangeCeiling});
@@ -156,6 +163,7 @@ TerrainLodManager::~TerrainLodManager() {
         }
     }
     if (bgfx::isValid(detailMap)) bgfx::destroy(detailMap);
+    if (bgfx::isValid(canopyMap)) bgfx::destroy(canopyMap);
     if (bgfx::isValid(joinLightTexture)) bgfx::destroy(joinLightTexture);
     if (bgfx::isValid(joinCoverTexture)) bgfx::destroy(joinCoverTexture);
 }
@@ -1522,6 +1530,40 @@ void TerrainLodManager::uploadCoverage() {
     }
     bgfx::updateTexture2D(detailMap, 0, 0, 0, 0, DetailSize, DetailSize,
                           bgfx::copy(coverage.data(), coverage.size()));
+    // Signed distance from each chunk cell centre to the detailed columns,
+    // in tiles, encoded around 0.5 over +/- CanopyFadeTiles. Linear sampling
+    // then gives a continuous ramp across the hand-over boundary.
+    std::array<uint8_t, DetailSize * DetailSize * 4> canopy{};
+    constexpr float cell = float(Chunk::SIZE_X);
+    const auto groundAt = [&](int x, int z) {
+        return coverage[(size_t(z) * DetailSize + x) * 4] > 127;
+    };
+    for (int z = 0; z < DetailSize; ++z)
+        for (int x = 0; x < DetailSize; ++x) {
+            const bool ground = groundAt(x, z);
+            const float px = (x + .5f) * cell, pz = (z + .5f) * cell;
+            float nearest = CanopyFadeTiles;
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (!dx && !dz) continue;
+                    const int qx = x + dx, qz = z + dz;
+                    if (qx < 0 || qz < 0 || qx >= DetailSize ||
+                        qz >= DetailSize || groundAt(qx, qz) == ground)
+                        continue;
+                    const float ox = std::clamp(px - qx * cell, 0.f, cell);
+                    const float oz = std::clamp(pz - qz * cell, 0.f, cell);
+                    const float dist = std::hypot(px - (qx * cell + ox),
+                                                  pz - (qz * cell + oz));
+                    nearest = std::min(nearest, dist);
+                }
+            const float signedDistance = ground ? -nearest : nearest;
+            const float encoded = std::clamp(
+                .5f + signedDistance / (2.f * CanopyFadeTiles), 0.f, 1.f);
+            canopy[(size_t(z) * DetailSize + x) * 4] =
+                uint8_t(std::lround(encoded * 255.f));
+        }
+    bgfx::updateTexture2D(canopyMap, 0, 0, 0, 0, DetailSize, DetailSize,
+                          bgfx::copy(canopy.data(), uint32_t(canopy.size())));
 }
 void TerrainLodManager::uploadJoins(IRenderer& renderer) {
     // With at most a 15x15 column window, even a checkerboard of visible
@@ -1697,7 +1739,8 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     // torus draws in one signed frame. Keep the window in that same
     // eye-relative frame; the material point (u_world_eye) is wrapped at 128
     // tiles and cannot locate it.
-    detailOrigin.setVec4({float(detailRelX), float(detailRelZ), extent, 0});
+    detailOrigin.setVec4(
+        {float(detailRelX), float(detailRelZ), extent, CanopyFadeTiles});
     const int x = int(std::floor(eye.x)), y = int(std::floor(eye.y)),
               z = int(std::floor(eye.z));
     static const auto flowStart = std::chrono::steady_clock::now();
@@ -1760,11 +1803,19 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                 ? imageRelativeTransform(eye, patchX, 0, patchZ, rotate,
                                          p.size(), p.zExtent())
                 : relativeTransform(eye, patchX, 0, patchZ);
-        std::vector<ShaderProperty*> uniforms{
-            &textureArray,    &entry.mapUniform,      &entry.patchUniform,
-            &entry.sunFrame,  &detailUniform,         &detailOrigin,
-            &fogUniform,      &patchNormals,          &entry.coverUniform,
-            &entry.coverInfo, &entry.waterMapUniform, &water};
+        std::vector<ShaderProperty*> uniforms{&textureArray,
+                                              &entry.mapUniform,
+                                              &entry.patchUniform,
+                                              &entry.sunFrame,
+                                              &detailUniform,
+                                              &canopyUniform,
+                                              &detailOrigin,
+                                              &fogUniform,
+                                              &patchNormals,
+                                              &entry.coverUniform,
+                                              &entry.coverInfo,
+                                              &entry.waterMapUniform,
+                                              &water};
         // Keep material sampling in the canonical atlas for a rotated image.
         auto* imageFrame =
             imageFrames.get(double(p.x), double(p.z), patchX, patchZ,

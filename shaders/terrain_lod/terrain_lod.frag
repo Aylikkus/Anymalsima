@@ -164,8 +164,9 @@ void main()
             else
                 cover = sampleCover(owner);
             if (cover.layer >= 0.0) {
-                vec4 overlay = surfaceTexture(material, materialNormal,
-                                              cover.layer);
+                vec4 overlay = surfaceTexture(
+                    material, top ? vec3(0.0, 1.0, 0.0) : materialNormal,
+                    cover.layer);
                 float coverage = top
                     ? surfaceCoverTop(cover.density, overlay.a)
                     : surfaceCoverSide(
@@ -177,8 +178,6 @@ void main()
                 surfaceApplyCover(material, materialNormal, cover.layer,
                                   overlay, coverage, cover.tint, color,
                                   materialSurface);
-                if (top && v_cover.x < -1.0)
-                    color = mix(color, cover.tint, 0.32 * smoothstep(0.0, 0.3, -1.0 - v_cover.x));
                 surface = surfaceTurnNormal(materialSurface);
             }
         }

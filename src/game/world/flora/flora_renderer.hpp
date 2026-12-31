@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "world/flora/flora_mesh_builder.hpp"
 #include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/light_renderer.hpp"
+#include "world/lod/terrain_lod.hpp"
 
 class GroundedProbe;
 class SkyHeightMap;
@@ -62,7 +64,17 @@ class FloraRenderer {
 
     void setGrassEdits(const TerrainEdits* e) { grassEdits = e; }
     void setGrassQuality(int level) {
-        grassScale = std::clamp(level, 0, 2) * .125f + .75f;
+        const int quality = std::clamp(level, 0, 2);
+        grassScale = quality * .125f + .75f;
+        // Detailed chunk columns reach keepRadius around the camera's chunk;
+        // blades must finish fading before that hand-over to the LOD canopy.
+        const int keep =
+            std::max(0, TerrainLod::Qualities[quality].chunkRadius - 1);
+        grassReach = std::max(1.f, float(keep * Chunk::SIZE_X) - 2.f);
+    }
+    // Skip chunks the terrain renderer is not drawing (distant LOD proxy).
+    void setChunkDrawn(std::function<bool(const ChunkCoord&)> drawn) {
+        chunkDrawn = std::move(drawn);
     }
     size_t grassBytes() const { return uploaded; }
     size_t grassTriangles() const { return triangles; }
@@ -126,6 +138,8 @@ class FloraRenderer {
     const TerrainEdits* grassEdits = nullptr;
     double grassDay = 0;
     float grassScale = 1;
+    float grassReach = 118;
+    std::function<bool(const ChunkCoord&)> chunkDrawn;
     size_t uploaded = 0, triangles = 0;
     size_t drawn = 0, calls = 0;
     double cpuMs = 0;

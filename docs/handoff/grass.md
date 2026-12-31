@@ -362,8 +362,11 @@ Walking and bridge checks remain visual tests.
 
 5. Layouts use nested 128/32/8 roots at full coverage with 3/2/1 segments.
 Complementary foliage dither overlaps bands ending at 18, 50 and 120 m
-on High. Medium scales these by 0.875 and Low by 0.75. The renderer counts
-transient bytes and submitted triangles. Timing follows in step 9.
+on High. Medium scales these by 0.875 and Low by 0.75, and the outer band is
+capped 2 m inside the preset's detailed-column hand-over radius
+(`chunkRadius - 1` chunks), so blades finish fading while their detailed
+ground is still drawn. The renderer counts transient bytes and submitted
+triangles. Timing follows in step 9.
 
 6. GRAS v2 is an optional section of terrain_edits.dat.
 This is the authoritative copy, grouped by chunk column with Y and local
@@ -387,7 +390,13 @@ accounting and a failed sow.
 8. The distant terrain sampler reads the same immutable grass events and
 growth day. The first extra-triangle implementation exceeded the Low memory budget.
 The final version stores lift in tangent Z of existing terrain vertices.
-Terrain detail masks, wind and fog are handled in the terrain shader.
+The coverage map also builds a linear signed-distance canopy field over
+`CanopyFadeTiles` outside detailed columns, so lift starts at zero on the
+hand-over edge instead of at full height. The distant pass uses the same
+painted-cover colour as detailed ground (no extra canopy tint), and
+`FloraRenderer` skips chunks the terrain LOD is drawing, so blades, painted
+cover and the lifted canopy meet without a bright/dark ring. Terrain
+detail masks, wind and fog are handled in the terrain shader.
 Spacing above eight metres falls back to painted cover. The LOD case
 compares a generated column with its live tiles and a reloaded cut field.
 

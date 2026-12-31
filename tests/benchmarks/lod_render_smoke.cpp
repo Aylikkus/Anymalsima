@@ -1058,9 +1058,11 @@ int main(int argc, char** argv) {
                                                                    : nullptr);
             trees.setVoxelLandmarks(lod.drawsStructureVoxels());
             // As the handover pass below draws chunks.
-            trees.setChunkDrawn([&](const ChunkCoord& c) {
+            const auto chunkDrawn = [&](const ChunkCoord& c) {
                 return lod.drawsChunk(c) && chunks.hasUploadedMesh(c);
-            });
+            };
+            flora.setChunkDrawn(chunkDrawn);
+            trees.setChunkDrawn(chunkDrawn);
             if (useVolumes) {
                 std::vector<ShaderProperty*> patchLights, blockLights;
                 lightRenderer.appendUniforms(patchLights,
