@@ -1,6 +1,7 @@
 #include "world/editing/terrain_edits.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "world/save/chunk_codec.hpp"
 #include "world/structures/structure_voxels.hpp"
@@ -378,4 +379,62 @@ WaterSurface ColumnEdit::waterAt(int index, WaterSurface water) const {
         if (fixed > water.surfaceY) water = {fixed, 0, 0, {}, true};
     }
     return water.surfaceY > groundY[index] + 1 ? water : WaterSurface{};
+}
+
+void TerrainEdits::setGrass(TilePos pos, std::optional<grass::Event> event) {
+    if (!event && !map->grassAt(pos)) return;
+    auto key = grass::column(pos);
+    auto next = std::make_shared<EditMap>(*map);
+    auto& old = next->fields[key];
+    auto cells = old ? std::make_shared<grass::Column>(*old)
+                     : std::make_shared<grass::Column>();
+    if (event)
+        (*cells)[grass::index(pos)] = *event;
+    else
+        cells->erase(grass::index(pos));
+    if (cells->empty())
+        next->fields.erase(key);
+    else
+        old = cells;
+    map = next;
+    ++rev;
+    dirty = true;
+    changed.emit(key);
+}
+
+void TerrainEdits::growGrass(
+    double day,
+    const std::function<bool(TilePos, const grass::Event&, double)>& mature) {
+    if (map->fields.empty() ||
+        std::floor(day * 8) == std::floor(map->grassDay * 8))
+        return;
+    auto next = std::make_shared<EditMap>(*map);
+    next->grassDay = day;
+    std::vector<uint64_t> keys;
+    for (const auto& [key, cells] : map->fields) {
+        bool growing = false;
+        std::shared_ptr<grass::Column> copy;
+        for (const auto& [cell, e] : *cells) {
+            if (e.state == grass::State::Cleared) continue;
+            auto p = grass::position(key, cell);
+            if (e.state != grass::State::Cut && mature(p, e, map->grassDay))
+                continue;
+            growing = true;
+            if (e.state == grass::State::Cut && mature(p, e, day)) {
+                if (!copy) copy = std::make_shared<grass::Column>(*cells);
+                copy->erase(cell);
+                dirty = true;
+            }
+        }
+        if (copy) {
+            if (copy->empty())
+                next->fields.erase(key);
+            else
+                next->fields[key] = copy;
+        }
+        if (growing) keys.push_back(key);
+    }
+    map = next;
+    if (!keys.empty()) ++rev;
+    for (auto key : keys) changed.emit(key);
 }

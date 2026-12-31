@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -12,6 +13,7 @@
 #include "world/hydrology/water_surface.hpp"
 #include "world/save/region_file.hpp"
 #include "world/structures/structure_voxels.hpp"
+#include "world/tile_pos.hpp"
 
 // Differences of one chunk column (16x16 tiles) from generated terrain and
 // structure sources.
@@ -60,7 +62,39 @@ inline uint64_t editKey(unsigned chunkX, unsigned chunkZ) {
 
 // Keyed by editKey(chunk column). World-wide, independent of regions, so a
 // structure crossing region borders stays complete when one region unloads.
-using EditMap = std::unordered_map<uint64_t, std::shared_ptr<const ColumnEdit>>;
+namespace grass {
+enum class State : uint8_t { Cut, Cleared, Planted, PlantedCut };
+struct Event {
+    State state;
+    uint8_t species, block, cover, density;
+    double day;
+    bool operator==(const Event&) const = default;
+};
+// Local X/Z and world Y, sorted for deterministic serialization.
+using Column = std::map<uint32_t, Event>;
+inline uint32_t index(TilePos p) {
+    return uint32_t(p.y) * 256 + (p.z & 15) * 16 + (p.x & 15);
+}
+inline uint64_t column(TilePos p) {
+    return editKey(unsigned(p.x) / 16, unsigned(p.z) / 16);
+}
+inline TilePos position(uint64_t key, uint32_t cell) {
+    return {int(key >> 32) * 16 + int(cell % 16), int(cell / 256),
+            int(uint32_t(key)) * 16 + int(cell / 16 % 16)};
+}
+}  // namespace grass
+struct EditMap
+    : std::unordered_map<uint64_t, std::shared_ptr<const ColumnEdit>> {
+    using unordered_map::unordered_map;
+    std::map<uint64_t, std::shared_ptr<const grass::Column>> fields;
+    double grassDay = 0;
+    const grass::Event* grassAt(TilePos p) const {
+        auto col = fields.find(grass::column(p));
+        if (col == fields.end()) return nullptr;
+        auto it = col->second->find(grass::index(p));
+        return it == col->second->end() ? nullptr : &it->second;
+    }
+};
 
 // Main-thread owner of all edits that distant terrain must show. Readers on
 // workers receive immutable copy-on-write snapshots.
@@ -81,6 +115,10 @@ class TerrainEdits {
     // Coalesce many column updates into one copy-on-write snapshot and one
     // emission per key at endBatch(). Used when a large fall dirties many
     // columns in one update.
+    void setGrass(TilePos pos, std::optional<grass::Event> event);
+    void growGrass(double day,
+                   const std::function<bool(TilePos, const grass::Event&,
+                                            double)>& mature);
     void beginBatch();
     void endBatch();
     // Apply the suppression masks to a generated landmark source. Positive

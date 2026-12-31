@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/profiling.hpp"
+#include "world/editing/terrain_edits.hpp"
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
@@ -126,6 +127,8 @@ void FloraSimulation::watch(WorldEditor& value) {
     if (editor) editor->blockChanged.disconnect(editConnection);
     editor = &value;
     editConnection = editor->blockChanged.connect([this](const BlockChange& c) {
+        if (grassEdits && c.before.block_id != c.after.block_id)
+            grassEdits->setGrass(c.pos, std::nullopt);
         // The changed tile and the one below it can be exposed topsoil.
         for (int dy : {0, -1}) {
             const int y = c.pos.y + dy;
@@ -142,6 +145,17 @@ void FloraSimulation::watch(WorldEditor& value) {
 
 void FloraSimulation::update(double today) {
     ANYM_PROFILE_ZONE_NAMED("Flora/Simulation update");
+    if (grassEdits)
+        grassEdits->growGrass(
+            today, [&](TilePos p, const grass::Event& e, double day) {
+                for (const auto& r : chunks.floraSpecies().grass())
+                    if (r.site.id == e.species)
+                        return (day - e.day) * world.growthRateAt(p.x, p.z) >=
+                               (e.state == grass::State::Planted
+                                    ? r.recipe.maturity
+                                    : r.recipe.recovery);
+                return false;
+            });
     lastToday = today;
     regenerations = 0;
     chunks.setFloraDay(int32_t(std::floor(today)));
@@ -752,6 +766,12 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                     if (!tile.isSolid() || !topsoil) continue;
                     const int worldX = int(coord.x) * Chunk::SIZE_X + x;
                     const int worldZ = int(coord.z) * Chunk::SIZE_Z + z;
+                    if (grassEdits) {
+                        const auto* event = grassEdits->snapshot()->grassAt(
+                            {worldX, int(coord.y) * Chunk::SIZE_Y + y, worldZ});
+                        if (event && event->state == grass::State::Cleared)
+                            continue;
+                    }
                     const auto& column =
                         columns->columns[z * Chunk::SIZE_X + x];
                     uint8_t cover = column.soil.cover;

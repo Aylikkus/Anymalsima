@@ -1133,3 +1133,34 @@ TEST(dense_grass_mesh) {
         }
     }
 }
+
+#include "world/save/terrain_edits_codec.hpp"
+TEST(dense_grass_save) {
+    TerrainEdits edits;
+    auto natural = edits.snapshot();
+    grass::Event event{grass::State::Cut, 1, 2, 1, 15, 1.25};
+    for (auto p :
+         {TilePos{15, 20, 0}, TilePos{15, 36, 0}, TilePos{16, 20, 0}}) {
+        edits.setGrass(p, event);
+        event.state = grass::State(int(event.state) + 1);
+    }
+    CHECK(natural->fields.empty());
+    auto bytes = terrain_edits_codec::encode(*edits.snapshot());
+    auto restored = terrain_edits_codec::decode(bytes);
+    CHECK(restored.columns.grassAt({15, 20, 0})->day == 1.25);
+    CHECK(restored.columns.grassAt({15, 36, 0})->state ==
+          grass::State::Cleared);
+    CHECK(restored.columns.grassAt({16, 20, 0})->state ==
+          grass::State::Planted);
+    edits.growGrass(99, [](auto, auto, double) { return true; });
+    CHECK(!edits.snapshot()->grassAt({15, 20, 0}));
+    CHECK(edits.snapshot()->grassAt({15, 36, 0}));
+    event.day = -1;
+    edits.setGrass({15, 20, 0}, event);
+    test::expectThrows(
+        [&] {
+            terrain_edits_codec::decode(
+                terrain_edits_codec::encode(*edits.snapshot()));
+        },
+        "bad event date");
+}

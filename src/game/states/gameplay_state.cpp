@@ -8,6 +8,7 @@
 #include <iostream>
 #include <unordered_map>
 
+#include "items/ground_cover.hpp"
 #include "main_menu_state.hpp"
 #include "render/frustrum.hpp"
 #ifdef ANYM_DEV_BUILD
@@ -399,13 +400,25 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     snowSoft.initVec4("u_material_soft", {-1.f, 0.f, 0.f, 0.f});
     try {
         auto file = save_catalog::readTerrainEdits(slot);
+        for (const auto& [key, cells] : file.columns.fields)
+            for (const auto& [cell, e] : *cells) {
+                const auto p = grass::position(key, cell);
+                const auto& species = context.assets->getStorage<Flora>();
+                if (p.x >= this->world->width * WorldWrap::RegionSize ||
+                    p.z >= this->world->height * WorldWrap::RegionSize ||
+                    e.species > species.items.size() ||
+                    !species.get(e.species).grass ||
+                    e.cover > context.assets->getStorage<GroundCover>()
+                                  .items.size() ||
+                    e.block > context.assets->getStorage<Block>().items.size())
+                    throw SerializationError("invalid GRAS reference");
+            }
+        file.columns.grassDay = slot.meta.worldDays;
         edits = std::make_unique<TerrainEdits>(std::move(file.columns));
         editsExtra = std::move(file.extra);
     } catch (const std::exception& e) {
-        // Edits are derived from chunks: visited areas are rebuilt.
-        std::cerr << "Terrain edits unreadable (" << e.what()
-                  << "); starting empty\n";
-        edits = std::make_unique<TerrainEdits>();
+        throw SerializationError(
+            std::string("Cannot restore terrain and grass: ") + e.what());
     }
     terrainLod = std::make_unique<TerrainLodManager>(
         *this->world, *context.assets, context.threadPool, quality,
@@ -724,6 +737,8 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     weatherVisualDays = clock.days();
     floraSim = std::make_unique<FloraSimulation>(*chunkManager, *context.assets,
                                                  *this->world, *skyMap);
+    floraSim->setGrassEdits(edits.get());
+    floraRenderer->setGrassEdits(edits.get());
     floraSim->watch(*editor);
     treeSim = std::make_unique<TreeSimulation>(*chunkManager, *editor);
     lavaInundationConnection = chunkManager->lavaInundated.connect(
@@ -4044,7 +4059,8 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Flora draw");
         floraRenderer->render(target, displayedCamera, frustum, *lightRenderer,
-                              now, clock.days(), water, probe ? &*probe : nullptr);
+                              now, clock.days(), water,
+                              probe ? &*probe : nullptr);
     }
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Tree draw");

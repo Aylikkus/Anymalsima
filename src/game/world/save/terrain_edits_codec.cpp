@@ -1,6 +1,7 @@
 #include "world/save/terrain_edits_codec.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "world/consts.hpp"
 #include "world/save/chunk_codec.hpp"
@@ -43,6 +44,24 @@ Bytes encode(const EditMap& columns, const SectionContainer& extra) {
     }
     SectionContainer container = extra;
     container.put("EDIT", EditSectionVersion, out.take());
+    if (!columns.fields.empty()) {
+        BinaryWriter grassData;
+        grassData.write(uint32_t(columns.fields.size()));
+        for (const auto& [key, cells] : columns.fields) {
+            grassData.write(key);
+            grassData.write(uint32_t(cells->size()));
+            for (auto& [index, e] : *cells) {
+                grassData.write(index);
+                grassData.write(e.state);
+                grassData.write(e.species);
+                grassData.write(e.block);
+                grassData.write(e.cover);
+                grassData.write(e.density);
+                grassData.write(e.day);
+            }
+        }
+        container.put("GRAS", 1, grassData.take());
+    }
     return container.encode();
 }
 
@@ -131,6 +150,38 @@ File decode(ByteView bytes) {
                 throw SerializationError("duplicate edited column");
         }
         if (!in.atEnd()) throw SerializationError("trailing EDIT data");
+    }
+    if (const auto* section = file.extra.find("GRAS")) {
+        if (section->version != 1)
+            throw SerializationError("unsupported GRAS version");
+        BinaryReader in(section->data);
+        auto count = in.read<uint32_t>();
+        if (count > MaxColumns)
+            throw SerializationError("too many GRAS columns");
+        while (count--) {
+            auto key = in.read<uint64_t>();
+            auto n = in.read<uint32_t>();
+            auto cells = std::make_shared<grass::Column>();
+            if (!n || n > WORLD_HEIGHT_Y * 256 ||
+                uint32_t(key) > INT32_MAX / 16 ||
+                (key >> 32) > INT32_MAX / 16 ||
+                !file.columns.fields.emplace(key, cells).second)
+                throw SerializationError("invalid GRAS column");
+            while (n--) {
+                auto i = in.read<uint32_t>();
+                grass::Event e{in.read<grass::State>(), in.read<uint8_t>(),
+                               in.read<uint8_t>(),      in.read<uint8_t>(),
+                               in.read<uint8_t>(),      in.read<double>()};
+                if (i >= WORLD_HEIGHT_Y * 256 ||
+                    e.state > grass::State::PlantedCut || !e.species ||
+                    !e.block || !e.cover || !e.density || e.density > 15 ||
+                    !std::isfinite(e.day) || e.day < 0 || e.day > 1e9 ||
+                    !cells->emplace(i, e).second)
+                    throw SerializationError("invalid GRAS event");
+            }
+        }
+        if (!in.atEnd()) throw SerializationError("trailing GRAS data");
+        file.extra.remove("GRAS");
     }
     // Known sections are rebuilt from fields on encode.
     file.extra.remove("EDIT");

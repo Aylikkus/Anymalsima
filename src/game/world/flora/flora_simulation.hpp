@@ -53,6 +53,7 @@ bool advanceFlora(FloraLayer& layer, const DataStorage<Flora>& species,
 //   - ground cover regrows on exposed topsoil (after edits) while loaded:
 //     it appears after about a day and thickens to the generated density.
 // Harvesting is the hook for the future items system.
+class TerrainEdits;
 class FloraSimulation {
    public:
     static constexpr int LoadsPerUpdate = 16;
@@ -78,6 +79,7 @@ class FloraSimulation {
     FloraSimulation& operator=(const FloraSimulation&) = delete;
 
     // Tiles changed by the editor may expose topsoil for cover regrowth.
+    void setGrassEdits(TerrainEdits* e) { grassEdits = e; }
     void watch(WorldEditor& editor);
     void update(double today);
 
@@ -98,6 +100,7 @@ class FloraSimulation {
     size_t coverChunks() const { return coverPending.size(); }
 
    private:
+    TerrainEdits* grassEdits = nullptr;
     // Resolves a chunk: deaths, regrowth and seeding (or re-samples it after
     // a long absence).
     void resolve(const ChunkCoord& coord, double today);

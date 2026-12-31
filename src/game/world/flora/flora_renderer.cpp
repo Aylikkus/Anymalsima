@@ -230,7 +230,11 @@ void FloraRenderer::rebuildGrass(const ChunkCoord& coord, ChunkPlants& cache) {
                      (skyMap->snowOpaqueTop(tx, tz) > ty ||
                       skyMap->directSky(tx, ty + 1, tz).value_or(15) == 0)))
                     continue;
-                auto patch = grass::at(table, world, tx, ty, tz, tile);
+                auto patch = grass::at(
+                    table, world, tx, ty, tz, tile,
+                    grassEdits ? grassEdits->snapshot()->grassAt({tx, ty, tz})
+                               : nullptr,
+                    grassDay);
                 if (!patch.rule) continue;
                 const auto sky =
                     foliage_light::sampleSky(chunks, skyMap, tx, ty + 1, tz);
@@ -280,6 +284,13 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     drawn = calls = 0;
     instances.clear();
     // Stages are evaluated per whole day; a new day refreshes every chunk.
+    if (grassEdits && std::floor(today * 8) != std::floor(grassDay * 8)) {
+        for (auto& [coord, cache] : caches)
+            if (grassEdits->snapshot()->fields.contains(
+                    editKey(coord.x, coord.z)))
+                cache.valid = false;
+    }
+    grassDay = today;
     today = std::floor(today);
     const uint64_t skyVersion = skyMap ? skyMap->occlusionVersion() : 0;
     if (today != lastToday || skyVersion != skyOcclusionVersion) {

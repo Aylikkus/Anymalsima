@@ -61,6 +61,7 @@ class FloraRenderer {
         blockLight = light;
     }
 
+    void setGrassEdits(const TerrainEdits* e) { grassEdits = e; }
     void setGrassQuality(int level) {
         grassScale = std::clamp(level, 0, 2) * .125f + .75f;
     }
@@ -122,6 +123,8 @@ class FloraRenderer {
     Signal<uint64_t>::Connection skyConnection;
     uint64_t skyOcclusionVersion = 0;
     const BlockLightPropagator* blockLight = nullptr;
+    const TerrainEdits* grassEdits = nullptr;
+    double grassDay = 0;
     float grassScale = 1;
     size_t uploaded = 0, triangles = 0;
     size_t drawn = 0, calls = 0;

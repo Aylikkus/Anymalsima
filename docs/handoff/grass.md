@@ -360,3 +360,11 @@ writes. Walking and bridge checks remain visual tests.
 Complementary foliage dither overlaps bands ending at 18, 50 and 120 m
 on High. Medium scales these by 0.875 and Low by 0.75. The renderer counts
 transient bytes and submitted triangles. Timing follows in step 9.
+
+6. GRAS v1 is an optional section of terrain_edits.dat. This is the
+authoritative copy, grouped by chunk column with Y and local X/Z in the
+cell index. It travels in immutable terrain snapshots, avoiding a second
+world index and startup scans of every region. A malformed section stops
+loading instead of silently resetting harvests. Growth uses elapsed days,
+including time under cover. Obstacles hide blades and block actions.
+Natural cuts expire, while planted roots and deliberate clearings persist.
