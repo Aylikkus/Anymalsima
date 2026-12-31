@@ -811,12 +811,6 @@ class ChunkManager {
     void refreshTreeColumns(std::initializer_list<const TreeTileBox*> boxes);
     // Landmarks within two regions of `region` (the generator's input).
     std::vector<TreeLandmark> landmarksNear(Vec2u region) const;
-    // Sky light for a chunk becoming Ready before its sunlight sweep:
-    // full sky down each column from an open top to the first solid tile.
-    static void estimateSkyLight(
-        Chunk& chunk, ChunkCoord coord,
-        const std::function<std::pair<int, WaterSurface>(int x, int z)>&
-            surface);
     // Regions whose sets the column trees of a chunk in `region` need.
     std::vector<Vec2u> treeRegionsAround(Vec2u region) const;
     // True when prepareTrees would succeed now; starts no job.

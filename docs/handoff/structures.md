@@ -47,7 +47,7 @@ so the comparison also works after loading.
 
 How a chunk gets its sky light, in order:
 
-1. **Estimate** (`ChunkManager::estimateSkyLight`, when generation publishes the chunk): full sky down to the first solid tile, for chunks above the column's *terrain* surface. It knows nothing about structures.
+1. **Estimate**. When generation publishes a chunk, `voxel_light::estimateSkyColumn` follows sunlight down to the first solid tile, accounting for water. An exposed partial tile receives light in its open portion even when it occupies the top row. The estimate cannot see structures in higher chunks.
 2. **Direct sweep** (`SunLightPropagator::sweep`, one job per chunk column): sunlight falls from the column top (`ChunkManager::getColumnTopY`) down through every slab. This used a conservative tree column top before the sky heightmap and shared structure projection were introduced.
 3. **Spread** (indirect light, one job per chunk, needs the direct light of its 26 neighbours): the final value.
 

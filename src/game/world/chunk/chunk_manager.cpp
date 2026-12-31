@@ -14,6 +14,7 @@
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/lighting/voxel_light.hpp"
 #include "world/placeables/full_cell_overlay.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/flora_codec.hpp"
@@ -2042,36 +2043,6 @@ void ChunkManager::collect() {
     }
 }
 
-void ChunkManager::estimateSkyLight(
-    Chunk& chunk, ChunkCoord coord,
-    const std::function<std::pair<int, WaterSurface>(int x, int z)>& surface) {
-    const int base = int(coord.y) * Chunk::SIZE_Y;
-    for (int z = 0; z < Chunk::SIZE_Z; ++z)
-        for (int x = 0; x < Chunk::SIZE_X; ++x) {
-            // Open sky above the chunk: its top is above the column's
-            // surface. Water seen from the top keeps the sweep's falloff.
-            const auto [ground, water] = surface(x, z);
-            const int top = base + Chunk::SIZE_Y - 1;
-            if (top <= ground) continue;
-            const Tile& first = chunk.tiles[z][Chunk::SIZE_Y - 1][x];
-            const int above =
-                first.isLiquid() ? std::max(0, water.topTile() - top) : 0;
-            int value = above ? std::max(0, 15 - waterOpacity(water.topFill) -
-                                                8 * (above - 1))
-                              : 15;
-            for (int y = Chunk::SIZE_Y - 1; y >= 0 && value > 0; --y) {
-                Tile& tile = chunk.tiles[z][y][x];
-                if (tile.isSolid()) break;
-                if (tile.lightLevel.sun_exposure < value)
-                    tile.lightLevel.sun_exposure = uint8_t(value);
-                if (tile.liquid == LiquidType::Water)
-                    value = std::max(0, value - waterOpacity(tile.liquidLevel));
-                else if (tile.isLiquid())
-                    value = std::max(0, value - 8);
-            }
-        }
-}
-
 void ChunkManager::publishGenerated(ChunkCoord coord, uint64_t identity,
                                     GeneratedChunk data) {
     auto it = chunks.find(coord);
@@ -2111,11 +2082,16 @@ void ChunkManager::publishGenerated(ChunkCoord coord, uint64_t identity,
             projected =
                 projectedColumns(inputs, coord.x, coord.z, *water->snapshot());
         const int top = getColumnTopY(coord.x, coord.z);
-        estimateSkyLight(*data.data, coord, [&](int x, int z) {
-            if (!projected) return std::pair{top, WaterSurface::sea(top)};
-            const auto& sample = projected->columns[z * Chunk::SIZE_X + x];
-            return std::pair{sample.surface_y, sample.water};
-        });
+        const int slabTop = (int(coord.y) + 1) * Chunk::SIZE_Y - 1;
+        for (int z = 0; z < Chunk::SIZE_Z; ++z)
+            for (int x = 0; x < Chunk::SIZE_X; ++x) {
+                const auto* sample =
+                    projected ? &projected->columns[z * Chunk::SIZE_X + x]
+                              : nullptr;
+                voxel_light::estimateSkyColumn(
+                    *data.data, x, z, slabTop, sample ? sample->surface_y : top,
+                    sample ? sample->water : WaterSurface::sea(top));
+            }
     }
     {
         std::lock_guard<std::mutex> lock(tileAtMutex);

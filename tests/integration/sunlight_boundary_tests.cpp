@@ -1,3 +1,5 @@
+#include "world/hydrology/water_surface.hpp"
+#include "world/lighting/voxel_light.hpp"
 #include "world_fixture.hpp"
 
 namespace {
@@ -260,13 +262,21 @@ TEST(sunlight_unknown_upper_slab) {
 
 TEST(sunlight_unknown_upper_slab_keeps_estimate) {
     test::SunlightFixture f;
-    // Generation estimated open sky (ChunkManager::estimateSkyLight). A
-    // sweep that stops at the missing slab above must not black it out, and
-    // the chunk reports the estimate until it is fully lit.
-    f.load({0, 0, 0}, 15);
+    // A blind sweep must preserve the generation estimate, including
+    // the open part of a ramp, until the slab above arrives.
+    auto& lower = f.load({0, 0, 0});
+    Tile solid;
+    solid.block_id = 1;
+    lower.setCell(Chunk::cell(8, 15, 12), solid,
+                  TileShape::make(TileShapeProfile::Ramp));
+    for (int z = 0; z < Chunk::SIZE_Z; ++z)
+        for (int x = 0; x < Chunk::SIZE_X; ++x)
+            voxel_light::estimateSkyColumn(lower, x, z, f.BASE_Y + 15,
+                                           f.BASE_Y - 1, {});
     f.light();
     f.expectSun(8, 15, 8, 15);
     f.expectSun(8, 0, 8, 15);
+    f.expectSun(8, 15, 12, 15);
     CHECK(f.sunlight.isEstimated(f.coord({0, 0, 0})));
     CHECK(!f.sunlight.isComplete(f.coord({0, 0, 0})));
     // The arriving slab holds a roof over part of the chunk.

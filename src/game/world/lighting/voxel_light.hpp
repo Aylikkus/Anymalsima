@@ -4,7 +4,14 @@
 
 #include "world/chunk/chunk.hpp"
 
+struct WaterSurface;
+
 namespace voxel_light {
+
+// Temporary direct sunlight until the full sweep reaches a newly loaded slab.
+// Both heights are world tile coordinates.
+void estimateSkyColumn(Chunk& chunk, int x, int z, int top, int ground,
+                       const WaterSurface& water);
 
 inline constexpr uint8_t Opaque = 15;
 inline constexpr uint8_t Unknown = 255;

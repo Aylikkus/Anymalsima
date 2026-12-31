@@ -591,6 +591,7 @@ set(world_cases
     mesh_liquid_shared_motion_and_pool_edges
     mesh_liquid_ramps_follow_transfers_and_preserve_volume
     mesh_water_top_clips_to_rotated_ramp
+    light_volume_estimated_partial_surface
     light_volume_encoding shaped_light_shared_face_and_volume
     light_volume_neighbor_borders
     light_volume_missing_neighbor
@@ -814,6 +815,7 @@ set(boundary_cases
     sunlight_cross_late_neighbor sunlight_cross_load_order_workers
     sunlight_cross_source_unload sunlight_cross_stale_neighbor_result
     sunlight_missing_upper_slab sunlight_unknown_upper_slab
+    sunlight_unknown_upper_slab_keeps_estimate
     sunlight_cliff_roof_removal_restores_sky
     sunlight_ready_above_bound
     sunlight_raised_bound sunlight_teardown_pending chunk_negative_coordinates

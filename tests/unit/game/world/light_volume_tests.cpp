@@ -1,5 +1,6 @@
 #include <set>
 
+#include "world/hydrology/water_surface.hpp"
 #include "world/lighting/light_volume.hpp"
 #include "world/lighting/voxel_light.hpp"
 #include "world_fixture.hpp"
@@ -185,4 +186,33 @@ TEST(shaped_light_shared_face_and_volume) {
     LightVolume::encode(chunk, assets.getStorage<Block>(), nullptr, encoded);
     expectSame(cell(encoded, 1, 1, 1), {255, 102}, "ramp open portion");
     expectSame(cell(encoded, 2, 1, 1), {0, 0}, "cube interior");
+}
+
+TEST(light_volume_estimated_partial_surface) {
+    test::Assets assets;
+    Chunk chunk;
+    test::fill(chunk);
+    Tile solid;
+    solid.block_id = 1;
+    constexpr int top = Chunk::SIZE_Y - 1;
+    const auto ramp = TileShape::make(TileShapeProfile::Ramp);
+    const auto slab = TileShape::make(TileShapeProfile::Slab);
+    chunk.setCell(Chunk::cell(0, 4, 0), solid, ramp);
+    chunk.setCell(Chunk::cell(1, top, 0), solid, slab);
+    chunk.setCell(Chunk::cell(2, 4, 0), solid, slab);
+    auto& water = chunk.tiles[0][5][2];
+    water.liquid = LiquidType::Water;
+    water.liquidLevel = 255;
+    chunk.setCell(Chunk::cell(3, top, 0), solid, ramp);
+    voxel_light::estimateSkyColumn(chunk, 0, 0, top, 4, {});
+    voxel_light::estimateSkyColumn(chunk, 1, 0, top, top, {});
+    voxel_light::estimateSkyColumn(chunk, 2, 0, top, 4, {});
+    voxel_light::estimateSkyColumn(chunk, 3, 0, top, top + 1, {});
+    Cells cells;
+    LightVolume::encode(chunk, assets.getStorage<Block>(), nullptr, cells);
+    expectSame(cell(cells, 0, 4, 0), {255, 0}, "open ramp before sweep");
+    expectSame(cell(cells, 1, top, 0), {255, 0}, "slab at chunk ceiling");
+    expectSame(cell(cells, 2, 4, 0), {7 * 17, 0}, "submerged slab");
+    expectSame(cell(cells, 3, top, 0), {0, 0}, "buried ramp");
+    expectSame(cell(cells, 0, 3, 0), {0, 0}, "no sky below ramp");
 }

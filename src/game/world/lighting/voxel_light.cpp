@@ -3,7 +3,36 @@
 #include <algorithm>
 #include <cmath>
 
+#include "world/hydrology/water_surface.hpp"
+
 namespace voxel_light {
+
+void estimateSkyColumn(Chunk& chunk, int x, int z, int top, int ground,
+                       const WaterSurface& water) {
+    // The surface itself can occupy the last row of this slab.
+    if (top < ground) return;
+    const Tile& first = chunk.tiles[z][Chunk::SIZE_Y - 1][x];
+    if (top == ground && !first.isSolid()) return;
+    const int above = first.isLiquid() ? std::max(0, water.topTile() - top) : 0;
+    int value =
+        above ? std::max(0, 15 - waterOpacity(water.topFill) - 8 * (above - 1))
+              : 15;
+    for (int y = Chunk::SIZE_Y - 1; y >= 0 && value > 0; --y) {
+        Tile& tile = chunk.tiles[z][y][x];
+        // Like the sweep, record incoming light in the open portion of a
+        // shaped cell before stopping at the solid surface.
+        if (tile.isSolid() && !chunk.shapeAt(Chunk::cell(x, y, z)).code())
+            break;
+        if (tile.lightLevel.sun_exposure < value)
+            tile.lightLevel.sun_exposure = uint8_t(value);
+        if (tile.isSolid()) break;
+        if (tile.liquid == LiquidType::Water)
+            value = std::max(0, value - waterOpacity(tile.liquidLevel));
+        else if (tile.isLiquid())
+            value = std::max(0, value - 8);
+    }
+}
+
 namespace {
 
 struct Polygon {
