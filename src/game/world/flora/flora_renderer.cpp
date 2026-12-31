@@ -1,7 +1,9 @@
 #include "world/flora/flora_renderer.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 
 #include "core/profiling.hpp"
 #include "items/ground_cover.hpp"
@@ -45,10 +47,8 @@ FloraRenderer::FloraRenderer(ChunkManager& chunks, const IAssets& assets,
         invalidate(c);
         if (c.y > 0) invalidate({c.x, c.y - 1, c.z});
     });
-    removedConnection = chunks.removed.connect([this](const ChunkCoord& c) {
-        caches.erase(c);
-        withPlants.erase(c);
-    });
+    removedConnection = chunks.removed.connect(
+        [this](const ChunkCoord& c) { caches.erase(c); });
 }
 
 void FloraRenderer::setSkyLight(SkyHeightMap& map) {
@@ -85,10 +85,8 @@ void FloraRenderer::invalidate(const ChunkCoord& coord) {
     if ((!layer || layer->empty()) &&
         (chunks.floraSpecies().grass().empty() || !chunks.isReady(coord))) {
         caches.erase(coord);
-        withPlants.erase(coord);
         return;
     }
-    withPlants.insert(coord);
     caches[coord].valid = false;
 }
 
@@ -298,7 +296,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
         skyOcclusionVersion = skyVersion;
         for (auto& [coord, cache] : caches) cache.valid = false;
     }
-    if (withPlants.empty() || !bgfx::isValid(assets.getFoliageAlbedoArray())) {
+    if (caches.empty() || !bgfx::isValid(assets.getFoliageAlbedoArray())) {
         cpuMs = 0;
         return;
     }
@@ -338,8 +336,20 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
         }
     }
     const float ends[] = {18 * grassScale, 50 * grassScale, 120 * grassScale};
-    int rebuilds = ChunkRebuildsPerFrame;
-    for (const auto& coord : withPlants) {
+    struct DrawImage {
+        double ox, oz, signX, signZ;
+        bool rotate;
+    };
+    struct VisibleChunk {
+        ChunkCoord coord;
+        ChunkPlants* cache;
+        std::array<DrawImage, 4> origins;
+        int count;
+        double distance2;
+    };
+    std::vector<VisibleChunk> visibleChunks;
+    std::vector<size_t> pending;
+    for (auto& [coord, cache] : caches) {
         const double canonicalX = double(coord.x) * Chunk::SIZE_X;
         const double canonicalZ = double(coord.z) * Chunk::SIZE_Z;
         const double oy = double(coord.y) * Chunk::SIZE_Y;
@@ -354,10 +364,6 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
                      float(ox - ex + Chunk::SIZE_X),
                      float(oy - ey + Chunk::SIZE_Y + tallest),
                      float(oz - ez + Chunk::SIZE_Z)});
-        };
-        struct DrawImage {
-            double ox, oz, signX, signZ;
-            bool rotate;
         };
         std::array<DrawImage, 4> origins{};
         int originCount = 0;
@@ -379,19 +385,46 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
                         rotate ? -1.0 : 1.0, rotate ? -1.0 : 1.0, rotate};
                 }
         }
-        bool anyVisible = false;
-        for (int i = 0; i < originCount; ++i)
-            anyVisible = anyVisible ||
-                         visible(origins[size_t(i)].ox, origins[size_t(i)].oz);
-        if (!anyVisible) continue;
-        auto& cache = caches[coord];
-        if (!cache.valid) {
-            if (rebuilds-- <= 0) continue;
-            rebuild(coord, cache, today);
-        }
+        int count = 0;
+        double nearest = std::numeric_limits<double>::max();
         for (int i = 0; i < originCount; ++i) {
             const auto& image = origins[size_t(i)];
             if (!visible(image.ox, image.oz)) continue;
+            const double dx = image.ox + Chunk::SIZE_X * .5 - ex;
+            const double dz = image.oz + Chunk::SIZE_Z * .5 - ez;
+            nearest = std::min(nearest, dx * dx + dz * dz);
+            origins[size_t(count++)] = image;
+        }
+        if (!count) continue;
+        if (!cache.valid) pending.push_back(visibleChunks.size());
+        visibleChunks.push_back({coord, &cache, origins, count, nearest});
+    }
+
+    // Streaming can dirty the entire view every frame. Refresh new chunks
+    // first, then the oldest snapshots, continuing to draw deferred ones.
+    // Finish all mutations before taking pointers into the plant vectors.
+    const size_t limit =
+        std::min<size_t>(pending.size(), ChunkRebuildsPerFrame);
+    std::partial_sort(pending.begin(), pending.begin() + limit, pending.end(),
+                      [&](size_t a, size_t b) {
+                          const auto& lhs = visibleChunks[a];
+                          const auto& rhs = visibleChunks[b];
+                          if (lhs.cache->lastRefresh != rhs.cache->lastRefresh)
+                              return lhs.cache->lastRefresh <
+                                     rhs.cache->lastRefresh;
+                          return lhs.distance2 < rhs.distance2;
+                      });
+    for (size_t i = 0; i < limit; ++i) {
+        auto& entry = visibleChunks[pending[i]];
+        rebuild(entry.coord, *entry.cache, today);
+        entry.cache->lastRefresh = ++refreshSerial;
+    }
+    for (const auto& entry : visibleChunks) {
+        const auto& cache = *entry.cache;
+        const double canonicalX = double(entry.coord.x) * Chunk::SIZE_X;
+        const double canonicalZ = double(entry.coord.z) * Chunk::SIZE_Z;
+        for (int i = 0; i < entry.count; ++i) {
+            const auto& image = entry.origins[size_t(i)];
             // Identity images add the signed origin offset; Rotate180
             // reflects the local offset about the square's centre.
             const double shiftX = image.rotate

@@ -4,7 +4,6 @@
 #include <deque>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "render/frustrum.hpp"
@@ -90,6 +89,7 @@ class FloraRenderer {
     };
     struct ChunkPlants {
         std::vector<Plant> plants;
+        uint64_t lastRefresh = 0;
         bool valid = false;
     };
 
@@ -111,7 +111,7 @@ class FloraRenderer {
     FloraMeshBuilder builder;
     std::unordered_map<uint32_t, MeshEntry> meshes;
     std::unordered_map<ChunkCoord, ChunkPlants> caches;
-    std::unordered_set<ChunkCoord> withPlants;
+    uint64_t refreshSerial = 0;
     std::deque<bgfx::InstanceDataBuffer> instances;  // stable addresses
     ShaderProperty albedo, normals, eyeUniform, params;
     std::string shader = "foliage";
