@@ -846,5 +846,5 @@ TEST(dense_grass_lod) {
                 CHECK(cut.grassHeight(x, z) < sampler.grassHeight(x, z));
     auto mesh =
         TerrainLod::build({256, 256, 1}, sampler, std::atomic_bool{false});
-    CHECK(std::ranges::any_of(mesh.vertices, [](auto& v) { return v.u < -2; }));
+    CHECK(std::ranges::any_of(mesh.vertices, [](auto& v) { return v.tz > 0; }));
 }

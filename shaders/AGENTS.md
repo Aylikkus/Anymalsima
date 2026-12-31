@@ -97,3 +97,11 @@ sky using the air above the face's rim, scaled by local outdoor daylight so
 night sides stay dark. `block.frag` also uses the same softened side path for
 partial faces near their exposed rim (`v_owner.w` rim depth); multi-piece
 compound cells without a legacy profile leave it deep. Foliage passes zero.
+
+## Dense grass
+
+The grass program shares foliage shading. Grass vertices carry a local
+root, ribbon axis and length in POSITION and NORMAL. Four instance vec4s
+supply the patch transform, growth, cover, tint, lighting and fade limits.
+Solid terrain LOD vertices store canopy lift in tangent Z. Only the vertex
+program raises them, so CPU terrain and water use the original heights.

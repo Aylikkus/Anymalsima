@@ -98,10 +98,6 @@ void main()
     // image.unwrapped - detailX. Comparing it against a canonicalized point
     // mixes frames and leaves the whole distant mesh over detailed chunks.
     vec2 drawnInset = u_image_frame.w > 0.5 ? -inset : inset;
-    bool canopy = v_layer >= -1.0 && v_cover.x < -2.0;
-    float grassDistance = length(v_position);
-    float grain = surfaceCoverHash(vec3(floor(gl_FragCoord.xy), 7.0));
-    if (canopy && grain > 1.0 - smoothstep(240.0, 640.0, grassDistance)) discard;
     vec2 detailUv = (v_position.xz + drawnInset - u_detail_origin.xy)
                   / u_detail_origin.z;
     if (all(greaterThanEqual(detailUv, vec2(0.0)))
@@ -113,10 +109,7 @@ void main()
         vec2 band = floor(coverage.ba * 255.0 + 0.5) * 16.0;
         bool ground = coverage.r > 0.5 && (band.y == 0.0 ||
                       (y >= band.x && y < band.y));
-        if (canopy && ground) {
-            float end = u_world_eye.w < 5000.0 ? 90.0 : (u_world_eye.w < 7000.0 ? 105.0 : 120.0);
-            if (grain <= 1.0 - smoothstep(end * 0.8, end, grassDistance)) discard;
-        } else if (v_layer < -1.5 ? coverage.g > 0.5 : ground) discard;
+        if (v_layer < -1.5 ? coverage.g > 0.5 : ground) discard;
     }
     vec3 phase = v_position + u_world_eye.xyz;
     vec3 material = surfaceMaterialPosition(phase);
@@ -170,7 +163,6 @@ void main()
                 cover = decodeCover(v_color0);
             else
                 cover = sampleCover(owner);
-            if (canopy && cover.layer < 0.0) discard;
             if (cover.layer >= 0.0) {
                 vec4 overlay = surfaceTexture(material, materialNormal,
                                               cover.layer);
@@ -185,9 +177,8 @@ void main()
                 surfaceApplyCover(material, materialNormal, cover.layer,
                                   overlay, coverage, cover.tint, color,
                                   materialSurface);
-                if (canopy) {
-                    color = mix(color, cover.tint, 0.32) * (0.85 + 0.15 * cover.density);
-                }
+                if (top && v_cover.x < -1.0)
+                    color = mix(color, cover.tint, 0.32 * smoothstep(0.0, 0.3, -1.0 - v_cover.x));
                 surface = surfaceTurnNormal(materialSurface);
             }
         }

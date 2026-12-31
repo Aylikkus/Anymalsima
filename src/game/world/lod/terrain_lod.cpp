@@ -1635,50 +1635,6 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
             v.ny = 1 / n;
             v.nz = -dz / n;
         }
-    // Duplicate only the exposed, grass-bearing top triangles. Negative U
-    // below -2 carries the lift. Keep the ground and water meshes intact.
-    if (!waterOnly && p.spacing <= 8) {
-        std::unordered_map<uint64_t, float> heights;
-        auto sample = [&](int x, int z) {
-            auto [it, added] = heights.try_emplace(editKey(x, z));
-            if (added) it->second = sampler.grassHeight(x, z);
-            return it->second;
-        };
-        const size_t count = mesh.indices.size();
-        for (size_t i = 0; i < count; i += 3) {
-            if (i % 768 == 0 && cancelled.load(std::memory_order_relaxed))
-                return {};
-            const auto& a = mesh.vertices[mesh.indices[i]];
-            if (a.ny < .65f || a.v != 0 || a.layer < -1) continue;
-            std::array<BlockVertex, 3> canopy{
-                a, mesh.vertices[mesh.indices[i + 1]],
-                mesh.vertices[mesh.indices[i + 2]]};
-            int x = mesh.origin.x + int((a.x + canopy[1].x + canopy[2].x) / 3);
-            int z = mesh.origin.y + int((a.z + canopy[1].z + canopy[2].z) / 3);
-            float center = sample(x, z);
-            if (center <= .006f) continue;
-            for (auto& v : canopy) {
-                int vx = mesh.origin.x + int(v.x),
-                    vz = mesh.origin.y + int(v.z);
-                float sum = 0;
-                int offset = std::max(1, p.spacing / 2);
-                for (int dx : {-offset, offset - 1})
-                    for (int dz : {-offset, offset - 1}) {
-                        if (std::abs(
-                                float(sampler.height(vx + dx, vz + dz) + 1) -
-                                v.y) <= 1.01f)
-                            sum += sample(vx + dx, vz + dz);
-                    }
-                float lift =
-                    .84f * std::lerp(center, .25f * sum, stepped ? .45f : .85f);
-                v.u = -2.f - lift;
-                mesh.bounds.maxY =
-                    std::max(mesh.bounds.maxY, v.y + lift * 1.1f);
-                mesh.indices.push_back(uint32_t(mesh.vertices.size()));
-                mesh.vertices.push_back(v);
-            }
-        }
-    }
     using Key = std::array<uint32_t, sizeof(BlockVertex) / sizeof(uint32_t)>;
     struct Hash {
         size_t operator()(const Key& k) const {
@@ -1703,6 +1659,34 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
     };
     indexVertices(mesh);
     indexVertices(mesh.water);
+    // The distant skin shares existing indexed vertices. Tangent Z is
+    // unused by solid terrain. Sample adjoining cells at this elevation
+    // only, including wall rims so silhouettes stay closed.
+    if (!waterOnly && p.spacing <= 8) {
+        std::unordered_map<uint64_t, float> heights;
+        const int offset = std::max(1, p.spacing / 2);
+        size_t n = 0;
+        for (auto& v : mesh.vertices) {
+            if (++n % 512 == 0 && cancelled.load(std::memory_order_relaxed))
+                return {};
+            if (v.layer < -1 || v.ny < 0 || v.v < 0) continue;
+            const int x = mesh.origin.x + int(v.x),
+                      z = mesh.origin.y + int(v.z);
+            float sum = 0;
+            for (int dx : {-offset, offset - 1})
+                for (int dz : {-offset, offset - 1}) {
+                    int sx = x + dx, sz = z + dz;
+                    float delta =
+                        std::abs(float(sampler.height(sx, sz) + 1) - v.y);
+                    if (delta > (stepped ? .99f : 1.01f)) continue;
+                    auto [it, added] = heights.try_emplace(editKey(sx, sz));
+                    if (added) it->second = sampler.grassHeight(sx, sz);
+                    sum += it->second;
+                }
+            v.tz = .21f * sum;
+            mesh.bounds.maxY = std::max(mesh.bounds.maxY, v.y + v.tz * 1.1f);
+        }
+    }
     if (!mesh.water.vertices.empty()) {
         auto& bounds = mesh.water.bounds;
         bounds.minX = bounds.minZ = std::numeric_limits<float>::infinity();

@@ -19,10 +19,11 @@ void main()
     v_patch = a_position.xz;
     if (a_texcoord1 < -2.5 && a_texcoord1 > -3.5)
         vertex.y += min(1.0, length(a_texcoord0)) * riverRise(v_position.xz + u_world_eye.xz);
-    if (a_texcoord1 >= -1.0 && a_texcoord0.x < -2.0) {
+    if (a_texcoord1 >= -1.0 && a_tangent.z > 0.0) {
         vec2 atlas = mod(u_lod_sun_frame.xy + a_position.xz, vec2_splat(128.0));
         float gust = sin(dot(atlas, vec2(4.0, 3.0)) * 0.049087385 + u_world_water.x * 1.7);
-        vertex.y += (-2.0 - a_texcoord0.x) * (1.0 + 0.045 * gust);
+        float fade = 1.0 - smoothstep(240.0, 640.0, length(v_position));
+        vertex.y += a_tangent.z * fade * (1.0 + 0.045 * gust);
     }
     gl_Position = mul(u_modelViewProj, vec4(vertex, 1.0));
     v_normal = a_normal;
@@ -39,6 +40,8 @@ void main()
     // y: ordinary face (0), smooth skirt (1), stepped boundary wall (2).
     // Flowing water uses these two components for its horizontal direction.
     v_cover = a_texcoord0;
+    if (a_texcoord1 >= -1.0 && a_normal.y > 0.65 && a_texcoord0.y == 0.0)
+        v_cover.x = -1.0 - (vertex.y - a_position.y);
     // Position-dependent daylight: a root LOD patch spans up to 2048 tiles,
     // so one direction sampled at its centre would split neighbours into day
     // and night. Evaluate it per vertex for both shapes.
