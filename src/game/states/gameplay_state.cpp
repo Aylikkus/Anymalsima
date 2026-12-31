@@ -11,6 +11,7 @@
 #include "items/ground_cover.hpp"
 #include "main_menu_state.hpp"
 #include "render/frustrum.hpp"
+#include "world/flora/grass_action.hpp"
 #ifdef ANYM_DEV_BUILD
 #include "states/dev_panel.hpp"
 #endif
@@ -658,6 +659,8 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     blockLight->watch(*editor);
     worldItems = std::make_unique<anym::placeables::WorldItems>(
         this->slot, this->world->topology());
+    for (const auto& inventory : worldItems->instances.snapshot().inventories)
+        if (inventory.owner == 0x4752415353) grassInventory = inventory.id;
     for (const auto& species : context.assets->getStorage<Flora>().items) {
         if (!species.grass) continue;
         const auto& recipe = *species.grass;
@@ -3413,6 +3416,50 @@ void GameplayState::useTool(int mouseX, int mouseY) {
             return;
         }
         hit = current;
+    }
+    if (tool == EditTool::CutGrass || tool == EditTool::UprootGrass ||
+        tool == EditTool::SowGrass) {
+        TilePos p{hit->tx, hit->ty, hit->tz};
+        lastHarvest =
+            "Grass action failed. Check soil, open sky, growth and seeds.";
+        auto above = chunkManager->cellAt(p.x, p.y + 1, p.z);
+        auto ground = chunkManager->cellAt(p.x, p.y, p.z);
+        if (!ground || !above || !above->tile.isAir() ||
+            !ground->tile.isSolid() || skyMap->snowOpaqueTop(p.x, p.z) > p.y ||
+            !skyMap->directSky(p.x, p.y + 1, p.z).value_or(0))
+            return;
+        auto& table = chunkManager->floraSpecies();
+        auto [soil, top] = table.soilOfBlock(ground->tile.block_id);
+        if (!soil || !top) return;
+        auto cover = chunkManager->coverProfileAt(p.x, p.z, soil);
+        auto action = tool == EditTool::CutGrass   ? grass::Action::Cut
+                      : tool == EditTool::SowGrass ? grass::Action::Sow
+                                                   : grass::Action::Uproot;
+        ChunkCoord c{unsigned(p.x / 16), unsigned(p.y / 16),
+                     unsigned(p.z / 16)};
+        auto& store = worldItems->instances;
+        if (!grassInventory) grassInventory = grass::inventory(store);
+        std::optional<ForageYield> result;
+        if (!chunkManager->isReady(c)) return;
+        chunkManager->withChunkLocked(c, [&](Chunk& chunk) {
+            auto i = Chunk::cell(p.x % 16, p.y % 16, p.z % 16);
+            if (chunk.hasCompoundAt(i)) return;
+            auto cell = chunk.cellAt(p.x % 16, p.y % 16, p.z % 16);
+            result =
+                grass::apply(action, p, cell, cover.cover_id, table, *world,
+                             *edits, clock.days(), store, grassInventory);
+            if (result) chunk.tiles[p.z % 16][p.y % 16][p.x % 16] = cell.tile;
+        });
+        if (result) {
+            if (action == grass::Action::Cut)
+                chunkManager->markLightChanged(c);
+            else
+                chunkManager->markModified(c);
+            lastHarvest = result->count ? std::to_string(result->count) + " " +
+                                              result->item
+                                        : "Cleared";
+        }
+        return;
     }
     if (tool == EditTool::Harvest) {
         // Plants standing on (or growing into) the tile under the cursor.

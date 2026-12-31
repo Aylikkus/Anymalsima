@@ -180,6 +180,12 @@ const char* toolLabel(int tool) {
             return "harvest";
         case 5:
             return "plant tree";
+        case 6:
+            return "cut grass";
+        case 7:
+            return "uproot grass";
+        case 8:
+            return "sow grass";
     }
     return "unknown";
 }
@@ -1048,6 +1054,26 @@ void DevPanel::buildWorldTools() {
             owner.setTool(GameplayState::EditTool::Harvest);
             impl->feedback =
                 "Harvest armed. Press F3 to close, then click a plant.";
+        }
+        if (ImGui::Button("Cut grass"))
+            owner.setTool(GameplayState::EditTool::CutGrass);
+        ImGui::SameLine();
+        if (ImGui::Button("Uproot grass"))
+            owner.setTool(GameplayState::EditTool::UprootGrass);
+        ImGui::SameLine();
+        if (ImGui::Button("Sow grass"))
+            owner.setTool(GameplayState::EditTool::SowGrass);
+        ImGui::TextWrapped(
+            "Click soil to use the armed tool. Uproot mature grass for seed.");
+        auto& store = owner.worldItems->instances;
+        if (owner.grassInventory) {
+            std::map<std::string, unsigned> counts;
+            for (auto id : store.inventoryEntries(owner.grassInventory)) {
+                const auto* item = store.find(id);
+                if (item) counts[item->definition] += item->count;
+            }
+            for (auto& [name, count] : counts)
+                ImGui::Text("%s %u", name.c_str(), count);
         }
         if (!owner.lastTreeAction.empty())
             ImGui::TextWrapped("Tree: %s", owner.lastTreeAction.c_str());

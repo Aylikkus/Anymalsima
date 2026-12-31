@@ -1164,3 +1164,50 @@ TEST(dense_grass_save) {
         },
         "bad event date");
 }
+
+#include "items/item_registry.hpp"
+#include "world/flora/grass_action.hpp"
+
+TEST(dense_grass_actions) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    FloraSpeciesTable table(assets);
+    auto w = meadowWorld();
+    w.generatorVersion = WorldMeta::GeneratorVersion;
+    anym::items::ItemRegistry registry;
+    registry.loadFromManifest(ITEM_MANIFEST_PATH, ASSET_ROOT);
+    anym::items::ItemStore store(&registry);
+    auto inventory = grass::inventory(store);
+    TilePos p{15, SEA_LEVEL_Y + 24, 16};
+    ShapedTile cell{};
+    cell.tile.block_id =
+        assets.getStorage<Block>().get(std::string("blocks.loam_topsoil")).id;
+    auto cover = assets.getStorage<GroundCover>()
+                     .get(std::string("ground_covers.meadow_grass"))
+                     .id;
+    cell.tile.setCover(cover, 15);
+    TerrainEdits edits;
+    auto act = [&](grass::Action action, double day) {
+        return grass::apply(action, p, cell, cover, table, w, edits, day, store,
+                            inventory);
+    };
+    using enum grass::Action;
+    auto yield = act(Cut, 1);
+    CHECK(yield && yield->count > 0 && yield->item == "core:hay");
+    CHECK(!act(Cut, 1));
+    CHECK(cell.tile.cover == cover);
+    auto loaded = terrain_edits_codec::decode(
+        terrain_edits_codec::encode(*edits.snapshot()));
+    auto resolve = [&](double day) {
+        return grass::at(table, w, p.x, p.y, p.z, cell.tile,
+                         loaded.columns.grassAt(p), day);
+    };
+    CHECK(resolve(1).growth == 0 && resolve(2).height > resolve(1).height &&
+          resolve(8).growth == 1);
+    CHECK(act(Uproot, 9) && !cell.tile.cover);
+    CHECK(store.inventoryEntries(inventory).size() == 2);
+    CHECK(act(Sow, 10) && cell.tile.cover == cover);
+    CHECK(store.inventoryEntries(inventory).size() == 1);
+    CHECK(!act(Sow, 10) && !act(Cut, 10));
+    CHECK(act(Uproot, 10) && !act(Sow, 10) && !cell.tile.cover);
+}

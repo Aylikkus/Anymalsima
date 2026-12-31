@@ -1041,7 +1041,7 @@ foreach(case cover_generation_surface_only cover_dry_water_region_columns
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;flora" TIMEOUT 15)
 endforeach()
-foreach(case dense_grass_save dense_grass_mesh dense_grass_sampling flora_growth_stages flora_generation_borders
+foreach(case dense_grass_actions dense_grass_save dense_grass_mesh dense_grass_sampling flora_growth_stages flora_generation_borders
              flora_generation_wraps_seam flora_edits flora_shaped_support
              flora_meshes
              flora_world_clock flora_world_clock_torus_reference_sky

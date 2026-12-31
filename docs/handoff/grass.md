@@ -368,3 +368,8 @@ world index and startup scans of every region. A malformed section stops
 loading instead of silently resetting harvests. Growth uses elapsed days,
 including time under cover. Obstacles hide blades and block actions.
 Natural cuts expire, while planted roots and deliberate clearings persist.
+
+7. F3 → Plant and harvest arms one supporting tile at a time. Uprooting a
+mature patch returns one seed. Sow consumes one seed. The saved developer
+inventory shows its contents in the same panel. The action test exercises
+double cutting, recovery, seed accounting and a failed sow.

@@ -350,6 +350,7 @@ class GameplayState : public IGameState {
     weather_presentation::CloudDrift cloudDrift;
     double windTravelX = 0, windTravelZ = 0;
     std::string lastHarvest;
+    uint64_t grassInventory = 0;
     Signal<const ChunkCoord&>::Connection meshConnection;
     Signal<const ChunkCoord&>::Connection removedConnection;
     uint64_t shadowLodVersion = 0;
@@ -391,6 +392,9 @@ class GameplayState : public IGameState {
         PlaceLight,
         Harvest,
         PlantTree,
+        CutGrass,
+        UprootGrass,
+        SowGrass,
 #ifdef ANYM_DEV_BUILD
         PlaceItem,
         RemoveItem,
