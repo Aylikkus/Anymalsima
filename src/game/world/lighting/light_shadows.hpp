@@ -6,11 +6,11 @@
 #include <string>
 #include <vector>
 
-#include "world/lighting/light_shadow_math.hpp"
-#include "world/lighting/light_sources.hpp"
 #include "render/frustrum.hpp"
 #include "render/render_target.hpp"
 #include "render/renderer_api.hpp"
+#include "world/lighting/light_shadow_math.hpp"
+#include "world/lighting/light_sources.hpp"
 #include "world/voxels/tile_box.hpp"
 
 // Cube shadow maps of the most important far lights (LightEmission::isFar),
@@ -45,6 +45,8 @@ class LightShadows {
         std::array<double, 3> light;  // world, copy nearest the camera
         LightSourceRegistry::Id source = 0;
         float radius = 0;
+        // Nonzero for orthographic sunlight. Origin is then the camera eye.
+        float sunTexel = 0;
         uint16_t view = 0;
         Frustum frustum;
         const std::string* shader = nullptr;

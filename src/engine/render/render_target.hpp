@@ -40,7 +40,8 @@ class RenderTarget {
     void drawShadowCaster(MeshVariant mesh, const std::string* shader,
                           std::vector<ShaderProperty*>&& uniforms,
                           bool isStatic, std::array<float, 16>&& transform,
-                          uint16_t view);
+                          uint16_t view,
+                          const bgfx::InstanceDataBuffer* instances = nullptr);
 
     // An instanced draw; `instances` must outlive the frame's submission.
     void drawInstanced(MeshVariant mesh, const std::string* shader,

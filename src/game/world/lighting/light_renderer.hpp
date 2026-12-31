@@ -15,6 +15,8 @@
 #include "world/topology/surface_topology.hpp"
 #include "world/world_wrap.hpp"
 
+class SunShadows;
+
 // Main-thread GPU side of lights beyond the voxel near field:
 //   - far lights (LightEmission::isFar): the u_lights / u_light_info
 //     uniforms read by world_surface.sh, with cube shadow maps for the most
@@ -41,6 +43,7 @@ class LightRenderer {
     void setSky(const SkyState& sky) {
         sun.setVec4(sky.sun);
         localSun.setVec4(sky.localSun);
+        skyState = sky;
     }
 
     // Selects far lights and shadow slots, and refreshes the distant glow.
@@ -62,6 +65,8 @@ class LightRenderer {
     // Appends the light uniforms for a program including world_surface.sh.
     void appendUniforms(std::vector<ShaderProperty*>& uniforms,
                         Program program);
+    SunShadows& sunlight() { return *sunMaps; }
+    ShaderProperty* sunTopology() { return &sphereSun; }
     void drawGlare(RenderTarget& target, const Camera& camera, Vec2 viewport);
 
     int lightCount() const { return activeLights; }
@@ -75,6 +80,8 @@ class LightRenderer {
     void bindOcclusionOrigin();
 
     std::unique_ptr<LightShadows> shadowMaps;
+    std::unique_ptr<SunShadows> sunMaps;
+    SkyState skyState;
     LodLightMap glow;
     bgfx::TextureHandle glowTexture = BGFX_INVALID_HANDLE;
     // Persistent RGBA16F copy: only texels with a light contribution are

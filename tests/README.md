@@ -158,6 +158,25 @@ cmake --build build --target lod_render_smoke
 build/tests/lod_render_smoke /tmp/capture 900 lights
 ```
 
+For directional shadows, set `SMOKE_SUN` to a local fraction of a day
+on the torus. Compare the same camera at 0.37 and 0.63. The crown and
+trunk shadows should switch sides. The structure scene builds a pillar
+with an overhanging platform, then backs away to show the terrain LOD.
+
+```bash
+SMOKE_SUN=.63 SMOKE_FOREST=tropical SMOKE_CAMERA="6144 6144 1.1 -0.61 47 3" \
+  build/tests/lod_render_smoke /tmp/palms 1500 handover
+SMOKE_SUN=.305 SMOKE_FOREST=tropical SMOKE_CAMERA="6144 6144 1.20 0.16 0 10" \
+  build/tests/lod_render_smoke /tmp/glow 1500 handover
+SMOKE_SUN=.62 build/tests/lod_render_smoke /tmp/tower 2000 structure
+```
+
+Add `SMOKE_SUN_PAIR=1` to the palms command to freeze wind and water
+and save two consecutive captures. The second advances the sun by one
+60 Hz frame at normal game speed. Compare `/tmp/palms_before.ppm` with
+`/tmp/palms.ppm`. Small changes along moving shadow edges are expected.
+The whole pattern should stay steady.
+
 The [diffuse skylight comparison](../docs/handoff/diffuse-skylight.md#reproduce-the-vulkan-comparison)
 captures eight fixed views at noon, sunset and midnight, including a sealed
 room before and after a lamp is added.

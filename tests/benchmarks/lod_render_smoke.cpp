@@ -44,6 +44,7 @@
 #include "world/sky/day_night.hpp"
 #include "world/sky/sky_height_map.hpp"
 #include "world/trees/tree_renderer.hpp"
+#include "world/climate/world_clock.hpp"
 #include "world/trees/tree_simulation.hpp"
 #include "world/weather/snow_settlement.hpp"
 #include "world/weather/weather_renderer.hpp"
@@ -335,6 +336,8 @@ int main(int argc, char** argv) {
     const bool cliff = scenario == "cliff";
     DiffuseScene diffuseScene;
     const bool lights = scenario == "lights";
+    const char* sunShadows = std::getenv("SMOKE_SUN");
+    const bool sunPair = sunShadows && std::getenv("SMOKE_SUN_PAIR");
     const bool shapeLighting = scenario == "shape_lighting";
     const bool shapes = scenario == "shapes" || shapeLighting;
     // Natural generator 26 hillside: the ramps and junctions are produced by
@@ -349,8 +352,9 @@ int main(int argc, char** argv) {
                           walking || structure || seams || wrapScene ||
                           lights || diffuse || cliff || riverScene || meadow ||
                           savedScene || shapes || natural || weather;
-    const bool useVolumes = forestLighting || molten || riverScene || shapes ||
-                            natural || weather || diffuse;
+    const bool useVolumes = sunShadows || forestLighting || molten ||
+                            riverScene || shapes || natural || weather ||
+                            diffuse;
     const bool travel = scenario == "travel" || walking;
     {
         ResourceManager assets;
@@ -1367,7 +1371,21 @@ int main(int argc, char** argv) {
                 const double now = std::chrono::duration<double>(
                                        std::chrono::steady_clock::now() - begin)
                                        .count();
-                if (occlusion || lights || shapeLighting || diffuse)
+                if (sunShadows && !world.isSphere()) {
+                    // Advance only the last capture by one 60 Hz frame.
+                    double local = std::atof(sunShadows);
+                    if (sunPair && settled == 9)
+                        local += 1.0 / (60 * WorldClock::DayLengthSeconds);
+                    const double zone =
+                        camera.eyeD().x / world.topology().tilesX();
+                    skyState = skyAtTime(local + zone, world.genSettings.seed);
+                    skyState.localSun = skyAtTime(local).sun;
+                    skyState.localSun[3] = 1.f;
+                    camera.sky = skyState;
+                    lightRenderer.setSky(skyState);
+                }
+                if (sunShadows || occlusion || lights || shapeLighting ||
+                    diffuse)
                     lightRenderer.update(registry, camera, world.topology(),
                                          now);
                 const auto lodStageStart = SmokeClock::now();
@@ -1420,7 +1438,7 @@ int main(int argc, char** argv) {
                 // A/B captures (SMOKE_FREEZE_ANIM=1).
                 const bool compareLamp = lights && phase >= 4;
                 const bool freezeAnimation =
-                    compareLamp || std::getenv("SMOKE_FREEZE_ANIM");
+                    compareLamp || sunPair || std::getenv("SMOKE_FREEZE_ANIM");
                 if (motionPair)
                     water.setVec4({settled >= 9 ? .4f : 0.f,
                                    lod.eyeUnderwater() ? 1.f : 0.f, 0,
@@ -1428,7 +1446,7 @@ int main(int argc, char** argv) {
                 else if (freezeAnimation)
                     water.setVec4({0, lod.eyeUnderwater() ? 1.f : 0.f, 0,
                                    world.isSphere() ? 1.f : 0.f});
-                if (lights || shapeLighting || diffuse) {
+                if (sunShadows || lights || shapeLighting || diffuse) {
                     static uint64_t lodVersion = 0;
                     if (lod.drawnVersion() != lodVersion) {
                         lodVersion = lod.drawnVersion();
@@ -1442,8 +1460,9 @@ int main(int argc, char** argv) {
                             chunks.forEachReady([&](const ChunkCoord& coord,
                                                     Chunk&) {
                                 if (!lod.drawsChunk(coord) ||
-                                    std::abs(world.wrap().deltaChunk(coord.x,
-                                                                     ccx)) > 3)
+                                    (!face.sunTexel &&
+                                     std::abs(world.wrap().deltaChunk(
+                                         coord.x, ccx)) > 3))
                                     return;
                                 auto* mesh = chunks.getMesh(coord);
                                 if (!mesh) return;
@@ -1458,6 +1477,11 @@ int main(int argc, char** argv) {
                                 if (!LightShadowMath::reaches(
                                         lx, ly, lz, lx + 16, ly + 16, lz + 16,
                                         face.radius))
+                                    return;
+                                if (!face.frustum.intersects(
+                                        AABB{float(lx), float(ly), float(lz),
+                                             float(lx + 16), float(ly + 16),
+                                             float(lz + 16)}))
                                     return;
                                 t.drawShadowCaster(
                                     mesh->get(), face.shader,
@@ -1717,7 +1741,7 @@ int main(int argc, char** argv) {
                     distantMs = since(start);
                 }
                 // NO_GLARE=1 renders without glare, for image diffs.
-                if (lights && !std::getenv("NO_GLARE"))
+                if ((lights || sunShadows) && !std::getenv("NO_GLARE"))
                     lightRenderer.drawGlare(target, camera, {1280, 720});
                 if (!magenta) {
                     Camera skyCamera = camera;
@@ -1872,7 +1896,8 @@ int main(int argc, char** argv) {
                         chunks.setFlora(c, std::make_shared<FloraLayer>(layer));
                     }
                 }
-                const bool beforeMotion = motionPair && settled == 9;
+                const bool beforeMotion =
+                    (motionPair || sunPair) && settled == 9;
                 if (beforeMotion || settled == 10 || frame + 1 == maxFrames ||
                     transition) {
                     if (transition) capturedTransition = true;

@@ -197,7 +197,7 @@ void main()
         abs(layer - u_material_soft.x) < 0.5)
         soft = u_material_soft.y;
     vec3 unlit = color;
-    color = surfaceLight(normal, surface, color, vec2(direct, 0.0),
+    color = surfaceLight(v_position, normal, surface, color, vec2(direct, 0.0),
                          vec3_splat(1.0), normal, 0.0, far, soft, sun,
                          vec2(direct, diffuse));
     if (v_layer < -4.5) color = moltenLight(unlit, color);

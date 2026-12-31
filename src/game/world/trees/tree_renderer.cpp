@@ -11,9 +11,12 @@
 #include "world/chunk/chunk_mesher.hpp"
 #include "world/flora/foliage_light.hpp"
 #include "world/generation/ground_cover_climate.hpp"
+#include "world/lighting/sun_shadows.hpp"
 #include "world/trees/tree_wood_lod.hpp"
 
 namespace {
+const std::string CrownShadow = "crown_shadow";
+
 // Crown mesh jobs started per frame, and running at once (a forest needs
 // only a few dozen shared meshes; a massive crown takes tens of ms).
 constexpr int MeshBuildsPerFrame = 8;
@@ -623,6 +626,14 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
     // never blinks a crown out while its next mesh builds).
     std::unordered_map<uint64_t, std::vector<Instance>> groups;
     std::unordered_map<uint64_t, const MeshEntry*> resolved;
+    // Keep off-camera trees when they project into a sun map. Reuse each
+    // instance buffer across all views that intersect its mesh group.
+    struct Views {
+        bool camera = false;
+        unsigned shadows = 0;
+    };
+    std::unordered_map<uint64_t, Views> views;
+    const auto& faces = lights.sunlight().faces;
     int starts = MeshBuildsPerFrame;
     for (const auto& [key, draw] : trees) {
         const auto& tree = *draw.tree;
@@ -665,12 +676,17 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         const float fade =
             rule && rule->landmark ? camera.viewDistance : DistantEnd;
         if (near2 > double(fade) * fade) continue;
-        if (!frustum.intersects(
-                AABB{float(b.x0 + drawShift - pad - ex), float(b.y0 - ey),
-                     float(b.z0 + drawShiftZ - pad - ez),
-                     float(b.x1 + drawShift + pad - ex), float(b.y1 - ey),
-                     float(b.z1 + drawShiftZ + pad - ez)}))
-            continue;
+        const AABB bounds{float(b.x0 + drawShift - pad - ex),
+                          float(b.y0 - ey),
+                          float(b.z0 + drawShiftZ - pad - ez),
+                          float(b.x1 + drawShift + pad - ex),
+                          float(b.y1 - ey),
+                          float(b.z1 + drawShiftZ + pad - ez)};
+        const bool visible = frustum.intersects(bounds);
+        unsigned mask = 0;
+        for (size_t i = 0; i < faces.size(); ++i)
+            if (faces[i].frustum.intersects(bounds)) mask |= 1u << i;
+        if (!visible && !mask) continue;
         const double ax = drawX - ex, az = drawZ - ez;
         // Landmarks with distant voxel wood never miss wood: their structure
         // slabs hide only where the chunk is drawn, so they need not wait.
@@ -726,6 +742,9 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
             old->second.lastUsed = frame;
             drawKey = last->second;
         }
+        auto& selected = views[drawKey];
+        selected.camera |= visible;
+        selected.shadows |= mask;
         groups[drawKey].push_back(
             {&draw, drawX, double(tree.anchor.y + 1), drawZ,
              (tree.variant >= 0 ? float(tree.rotation) * QuarterTurn : 0.f) +
@@ -770,6 +789,15 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         }
         // Every part of the crown shares the instances.
         for (const auto& part : entry.gpu) {
+            const auto selected = views.at(key);
+            for (size_t i = 0; i < faces.size(); ++i)
+                if (selected.shadows & (1u << i))
+                    target.drawShadowCaster(
+                        part.get(), &CrownShadow,
+                        {&albedo, &eyeUniform, &params, lights.sunTopology()},
+                        true, relativeTransform(camera, ex, ey, ez),
+                        faces[i].view, &buffer);
+            if (!selected.camera) continue;
             target.drawInstanced(part.get(), &shader, std::vector(base), true,
                                  relativeTransform(camera, ex, ey, ez),
                                  DrawLayer::GAME, &buffer);
@@ -897,6 +925,11 @@ void TreeRenderer::renderFalling(
             transform[4 * axis + 2] = float(v.z);
         }
         if (mesh.wood.drawable())
+            for (const auto& face : lights.sunlight().faces)
+                target.drawShadowCaster(mesh.wood.get(), face.shader,
+                                        std::vector(face.chunkUniforms), false,
+                                        std::array(transform), face.view);
+        if (mesh.wood.drawable())
             target.drawVertexBuffer(mesh.wood.get(), &blockShader,
                                     std::vector(blockUniforms), false,
                                     std::array(transform), DrawLayer::GAME);
@@ -928,9 +961,15 @@ void TreeRenderer::renderFalling(
                                     0};
         std::memcpy(buffer.data, instance, sizeof(instance));
         for (const auto& part : mesh.crown)
-            if (part.drawable())
+            if (part.drawable()) {
+                for (const auto& face : lights.sunlight().faces)
+                    target.drawShadowCaster(
+                        part.get(), &CrownShadow,
+                        {&albedo, &eyeUniform, &params, lights.sunTopology()},
+                        true, std::array(transform), face.view, &buffer);
                 target.drawInstanced(
                     part.get(), &shader, std::vector(foliageUniforms), true,
                     std::array(transform), DrawLayer::GAME, &buffer);
+            }
     });
 }

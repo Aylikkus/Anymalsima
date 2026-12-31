@@ -94,7 +94,7 @@ void main()
     vec3 far = surfaceFarLight(v_position, normal, normal, 1.0);
     // Per-instance local sun (foliage.vert packs it into two unused slots).
     vec3 sun = normalize(vec3(v_fade.z, v_tint.w, v_fade.w));
-    vec3 lit = surfaceLight(normal, normal, color, light, tint, normal, 0.0,
+    vec3 lit = surfaceLight(v_position, normal, normal, color, light, tint, normal, 0.0,
                             far, 0.0, sun, v_sky_exposure);
     // Translucency: sunlight through leaves seen against the sun.
     float back = max(dot(-toEye, sun), 0.0);

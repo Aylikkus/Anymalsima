@@ -837,7 +837,7 @@ set(block_light_cases
     block_light_shape_rotation_across_chunk_edge
     block_light_full_cell_item_blocks_and_relights
     shadow_face_mapping shadow_tile_layout shadow_reachable_faces
-    shadow_guard_band
+    shadow_guard_band sun_shadow_grid_motion
     lod_light_map_splat lod_light_map_wraps block_light_far_spreads_directly
 )
 foreach(case IN LISTS block_light_cases)

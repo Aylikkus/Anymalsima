@@ -26,7 +26,9 @@ vec3 skySprite(vec3 sky, vec3 ray, vec3 direction, bool moon)
     float facing = dot(ray, direction);
     if (facing < 0.99) return sky;
 
-    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), direction));
+    vec3 axis = abs(direction.y) > 0.9999 ? vec3(0.0, 0.0, 1.0)
+                                           : vec3(0.0, 1.0, 0.0);
+    vec3 right = normalize(cross(axis, direction));
     vec3 up = cross(direction, right);
     vec2 plane = vec2(dot(ray, right), dot(ray, up)) / (facing * halfExtent);
     if (max(abs(plane.x), abs(plane.y)) > 1.0) return sky;
@@ -216,6 +218,23 @@ void main()
              * smoothstep(0.0, 0.18, ray.y);
     }
     if (sun.y > -0.13) sky = skySprite(sky, ray, sun, false);
+    // Smooth corona behind world depth and the volumetric cloud pass.
+    float radius = length(ray - sun);
+    if (radius < 0.65 && sun.y > -0.08) {
+        float yaw = u_sky_camera.x;
+        float pitch = u_sky_camera.y;
+        vec3 forward = vec3(cos(pitch)*sin(yaw), sin(pitch), cos(pitch)*cos(yaw));
+        float focus = smoothstep(0.76, 1.0, dot(forward, sun));
+        float glow = 0.56 * exp(-radius * radius * 150.0)
+                   + 0.23 * exp(-radius * 5.5);
+        float clear = 1.0 - 0.68 * smoothstep(0.25, 1.0, u_sky_weather.x);
+        sky += mix(vec3(1.0, 0.52, 0.23), vec3(1.0, 0.78, 0.50),
+                   smoothstep(0.0, 0.45, sun.y)) * glow * clear
+             * smoothstep(-0.08, 0.04, sun.y) * (0.64 + 0.55 * focus)
+             * (1.0 - smoothstep(0.42, 0.65, radius));
+        sky = mix(sky, vec3_splat(1.0), (1.0 - smoothstep(0.02, 0.048, radius))
+                  * smoothstep(-0.007, 0.012, ray.y));
+    }
     if (sun.y < 0.13) sky = skySprite(sky, ray, -sun, true);
     gl_FragColor = vec4(clamp(sky, 0.0, 1.0), 1.0);
 }

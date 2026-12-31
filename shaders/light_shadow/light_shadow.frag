@@ -22,7 +22,8 @@ void main()
     // wider margin let light leak along those edges in thin sheets).
     float cellSize = v_caster.w;
     float seam = cellSize / 512.0 + 0.0002;
-    if (cellSize > 1.5) {
+    bool solar = u_shadow_caster.z > 0.5;
+    if (!solar && cellSize > 1.5) {
         // A coarse branch can grow into the cell occupied by an exposed
         // lamp. Work relative to that cell's centre so the bounds follow
         // the voxel grid even when the lamp is off-centre.
@@ -32,7 +33,7 @@ void main()
         // An adjacent cell's face on the same plane points toward it.
         if (dot(v_rel, v_caster.xyz) > 0.0 &&
             max(a.x, max(a.y, a.z)) < 0.5 * cellSize + seam) discard;
-    } else {
+    } else if (!solar) {
         vec3 a = abs(v_rel);
         if (max(a.x, max(a.y, a.z)) < 0.5 + seam) discard;
     }
@@ -40,7 +41,7 @@ void main()
         // Simplified terrain can rise above a light standing on the real
         // ground and wall it in; near the light only real (voxel and
         // structure) geometry occludes.
-        if (length(v_rel) < 1.5 * u_lod_patch.w + 1.0) discard;
+        if (!solar && length(v_rel) < 1.5 * u_lod_patch.w + 1.0) discard;
         vec2 uv = (v_rel.xz - u_detail_origin.xy) / u_detail_origin.z;
         if (all(greaterThanEqual(uv, vec2_splat(0.0)))
             && all(lessThan(uv, vec2_splat(1.0)))) {

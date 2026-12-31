@@ -205,17 +205,22 @@ void run(Renderer& renderer, Platform& platform, const SaveSlot& slot) {
             DrawLayer::GAME);
         const double time = i * .05;
         lighting.setSky(camera.sky);
-        lighting.update(lights, camera, scene.world.wrap(), time);
+        lighting.update(lights, camera, scene.world.topology(), time);
         presentation.begin(time, eye, water, lighting);
+        size_t sunDraws = 0, lampDraws = 0;
         lighting.renderShadows(
             target,
             [&](auto& t, const auto& face) {
+                const auto before = presentation.stats().shadowDraws;
                 for (const auto* record : items.placed.records())
                     presentation.shadow(
                         t, face, items.definitions.modelRef(record->definition),
                         resolvedPose(record->pose));
+                (face.sunTexel > 0 ? sunDraws : lampDraws) +=
+                    presentation.stats().shadowDraws - before;
             },
             time);
+        if (i == 12) CHECK(sunDraws > 0);
         const auto draw = [&](const auto& model, FreePose pose,
                               float ghost = 0) {
             presentation.draw(target, camera, frustum,
@@ -267,7 +272,7 @@ void run(Renderer& renderer, Platform& platform, const SaveSlot& slot) {
         peak.meshBytes = std::max(peak.meshBytes, stats.meshBytes);
         peak.models = std::max(peak.models, stats.models);
         peak.submissionMs = std::max(peak.submissionMs, stats.submissionMs);
-        recast |= i == 20 && stats.shadowDraws > 0;
+        recast |= i == 20 && lampDraws > 0;
         // Measure steady near-view frames after uploads and before capture.
         if (i >= 5 && i < 12) {
             warmFrameMs +=

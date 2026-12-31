@@ -498,7 +498,8 @@ void ItemPresentation::shadow(RenderTarget& target,
     const double pixels =
         std::max({extent.x * std::abs(scale.x), extent.y * std::abs(scale.y),
                   extent.z * std::abs(scale.z)}) *
-        LightShadows::TileSize * .5 / distance;
+        (face.sunTexel > 0 ? 1.0 / face.sunTexel
+                           : LightShadows::TileSize * .5 / distance);
     if (const auto lod = selectModelLod(*model, pixels))
         impl->submit(target, impl->mesh(model), *lod, view, face.chunkUniforms,
                      &face, 0);

@@ -200,9 +200,20 @@ sky light through this service.
    instead of writing tiles under the chunk lock, and could be dropped for
    chunks nobody draws. Do this only if it pays for itself after step 3.
 
-With day and night (separately): the sun's direction feeds only the sun's
-shadow maps and normal-map shading. Daylight scales the sky term
-everywhere.
+### Directional sun shadows
+
+The renderer draws three depth maps centred on the eye, with half-widths
+of 32, 128 and 512 tiles. Terrain detail selects 1024, 1536 or 2048 pixels
+per side. The maps overlap and fade out by 504 tiles. Distant surfaces
+retain their local daylight and coarse sky exposure. Regional cloud cover
+and precipitation soften the direct light and lens reflections.
+
+Terrain, structure LODs, placed items and drops use the same caster callback
+as lamp shadows. A positive `Face::sunTexel` gives the tile width of one
+shadow texel for an orthographic view. Future animated models should submit
+their current pose to these views just as world items do. Trees also draw
+their instanced crowns with the same wind displacement and leaf cutouts as
+the visible mesh. This work never modifies gameplay light values.
 
 ## Progress
 

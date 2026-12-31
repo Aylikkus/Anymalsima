@@ -48,7 +48,7 @@ void main()
     vec3 far = surfaceFarLight(v_position, normal, geometric, resident) +
                surfaceLodLight(v_position) * (1.0 - resident);
     vec3 sun = normalize(v_surface_sun);
-    vec3 lit = surfaceLight(geometric, normal, base.rgb, vec2(sky, v_probe.y),
+    vec3 lit = surfaceLight(v_position, geometric, normal, base.rgb, vec2(sky, v_probe.y),
                             surfaceLightTint(v_probe.zw), normal, 0.0, far, 0.0,
                             sun, vec2(sky, v_item_info.z));
     lit += texture2D(u_item_emissive, v_uv).rgb * u_item_glow.rgb;

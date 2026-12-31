@@ -4156,8 +4156,13 @@ void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
             // chunk; the mesh stays shared).
             std::unordered_map<uint64_t, std::vector<ChunkImage>> images;
             if (sphere) {
+                // Sun maps share the camera's signed chunk window. Outside
+                // it the terrain and structure LODs supply the casters.
                 const int radius =
-                    int(std::ceil(face.radius / double(Chunk::SIZE_X))) + 1;
+                    face.sunTexel > 0
+                        ? terrainLod->settings().chunkRadius + 1
+                        : int(std::ceil(face.radius / double(Chunk::SIZE_X))) +
+                              1;
                 const int64_t centreX =
                     int64_t(std::floor(l[0] / Chunk::SIZE_X));
                 const int64_t centreZ =
@@ -4216,6 +4221,12 @@ void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
             });
             terrainLod->submitShadowCasters(t, face, *chunkManager);
             using namespace anym::placeables;
+            if (face.sunTexel > 0) {
+                for (const auto* drop : worldItems->drops.records())
+                    if (auto model =
+                            worldItems->definitions.modelRef(drop->definition))
+                        itemPresentation->shadow(t, face, model, drop->pose);
+            }
             if (worldItems->placed.records().empty()) return;
             const Vec3d centre{l[0], l[1], l[2]};
             const double range = face.radius + 16.0;
@@ -4223,7 +4234,8 @@ void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
             for (auto id :
                  worldItems->placed.query({centre - radius, centre + radius})) {
                 const auto* record = worldItems->placed.find(id);
-                if (!record->active() || worldItems->emitter(id) == face.source)
+                if (!record->active() ||
+                    (!face.sunTexel && worldItems->emitter(id) == face.source))
                     continue;
                 if (auto model =
                         worldItems->definitions.modelRef(record->definition))

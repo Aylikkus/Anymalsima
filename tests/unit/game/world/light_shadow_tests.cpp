@@ -4,6 +4,7 @@
 #include "test.hpp"
 #include "world/lighting/light_shadow_math.hpp"
 #include "world/lighting/lod_light_map.hpp"
+#include "world/lighting/sun_shadow_grid.hpp"
 
 TEST(shadow_face_mapping) {
     std::mt19937 rng(7);
@@ -144,4 +145,33 @@ TEST(shadow_guard_band) {
     const double fov = LightShadowMath::guardFov(size);
     CHECK(fov > 90 && fov < 91);
     CHECK(std::abs(std::tan(fov / 2 * 3.14159265358979 / 180) - scale) < 1e-9);
+}
+
+TEST(sun_shadow_grid_motion) {
+    SunShadowGrid grid;
+    SunShadowGrid::Eye eye{64000, 416, 50000};
+    float view[16]{};
+    view[0] = view[5] = 1;
+    grid.advance(eye, view, 1);
+    eye[0] += 0.23;
+    eye[1] -= 0.18;
+    grid.advance(eye, view, 1);
+    for (double texel : {1., .25, .0625}) {
+        // Translation of the view must cancel the eye-relative motion of
+        // a stationary caster, modulo an integer number of texels.
+        CHECK(std::abs(std::remainder(grid.offset(0, texel) - .23, texel)) <
+              1e-7);
+        CHECK(std::abs(std::remainder(grid.offset(1, texel) + .18, texel)) <
+              1e-7);
+    }
+    const float x = grid.offset(0, .0625), y = grid.offset(1, .0625);
+    for (int i = 1; i <= 120; ++i) {
+        const double angle = i * .000024;
+        view[0] = view[5] = float(std::cos(angle));
+        view[1] = -float(std::sin(angle));
+        view[4] = -view[1];
+        grid.advance(eye, view, 1);
+        CHECK(grid.offset(0, .0625) == x);
+        CHECK(grid.offset(1, .0625) == y);
+    }
 }

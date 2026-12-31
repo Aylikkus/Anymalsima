@@ -29,6 +29,7 @@ vec3 surfaceTurnNormal(vec3 normal)
 }
 
 #include "shadow_sampling.sh"
+#include "sun_shadow.sh"
 #include "water_fog.sh"
 
 // Periodic value noise keeps the same moving highlights across the X wrap.
@@ -435,7 +436,8 @@ vec3 surfaceLightTint(vec2 chroma)
 // sky.x is overhead exposure, sky.y is diffuse visibility including bounce.
 // Only overhead light can select the directional bands. Local spread and
 // diffuse visibility describe overlapping paths, so take the stronger fill.
-vec3 surfaceSunLight(vec3 geometric, float exposure, vec2 sky, vec3 sun)
+vec3 surfaceSunLight(vec3 geometric, float exposure, vec2 sky, vec3 sun,
+                     float visibility)
 {
     float day = surfaceDaylight(sun);
     float outdoor = smoothstep(0.16, 1.0, day);
@@ -455,7 +457,13 @@ vec3 surfaceSunLight(vec3 geometric, float exposure, vec2 sky, vec3 sun)
     vec3 warm = mix(vec3(0.90, 0.89, 0.86), vec3(1.0, 0.97, 0.91),
                     smoothstep(0.15, 0.85, geometric.y));
     ramp = mix(ramp, warm, high);
-    vec3 voxel = mix(shade, ramp, direct) * exposure;
+    // Overcast skies scatter more light into the shadows. Preserve both
+    // diffuse skylight and the independent artificial light contribution.
+    float clear = 1.0 - smoothstep(0.18, 0.96, u_sun_info.z);
+    float beam = mix(0.08, 1.0, clear) * visibility;
+    vec3 ambient = shade * (1.0 - direct * mix(0.02, 0.25, clear));
+    vec3 voxel = mix(ambient, ramp * vec3(1.13, 1.09, 1.04),
+                     direct * beam) * exposure;
     vec3 fill = shade * (sqrt(sky.y) * outdoor);
     return max(voxel, fill) * day;
 }
@@ -466,12 +474,13 @@ vec3 surfaceSunLight(vec3 geometric, float exposure, vec2 sky, vec3 sun)
 // fades that to non-directional where the light field is flat. far is
 // surfaceFarLight() plus surfaceLodLight(). Block light saturates at 1 per
 // channel, like the voxel field, so near and far light hand over smoothly.
-vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
+vec3 surfaceLight(vec3 position, vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
                   vec3 blockTint, vec3 blockDir, float blockDirStrength,
                   vec3 far, float softSides, vec3 sun, vec2 skyExposure,
                   vec2 topSkyExposure)
 {
-    vec3 sky = surfaceSunLight(geometric, light.x, skyExposure, sun);
+    float visibility = sunVisibility(position, geometric);
+    vec3 sky = surfaceSunLight(geometric, light.x, skyExposure, sun, visibility);
     // Exposed edges soften only while there is outdoor daylight. Enclosed
     // corners and underground geometry stay distinct, and night keeps its
     // dark sides instead of becoming self-lit.
@@ -481,7 +490,7 @@ vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
         // the air above their own rim, so thin steps read continuously by day
         // without borrowing light through a solid cap.
         vec3 top = surfaceSunLight(vec3(0.0, 1.0, 0.0), light.x,
-                                   topSkyExposure, sun);
+                                   topSkyExposure, sun, visibility);
         sky = mix(sky, max(sky, top), soften);
     }
     float toward = mix(1.0, max(dot(normal, blockDir), 0.0), blockDirStrength);
@@ -491,20 +500,20 @@ vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
     vec3 lit = max(sky, min(block, vec3_splat(1.0)));
     return albedo * max(lit, vec3_splat(SURFACE_MIN_LIGHT));
 }
-vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
+vec3 surfaceLight(vec3 position, vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
                   vec3 blockTint, vec3 blockDir, float blockDirStrength,
                   vec3 far, float softSides, vec3 sun, vec2 skyExposure)
 {
-    return surfaceLight(geometric, normal, albedo, light, blockTint, blockDir,
+    return surfaceLight(position, geometric, normal, albedo, light, blockTint, blockDir,
                         blockDirStrength, far, softSides, sun, skyExposure,
                         skyExposure);
 }
 // Non-volume draws have only their existing exposure estimate.
-vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
+vec3 surfaceLight(vec3 position, vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
                   vec3 blockTint, vec3 blockDir, float blockDirStrength,
                   vec3 far, float softSides, vec3 sun)
 {
-    return surfaceLight(geometric, normal, albedo, light, blockTint, blockDir,
+    return surfaceLight(position, geometric, normal, albedo, light, blockTint, blockDir,
                         blockDirStrength, far, softSides, sun,
                         vec2(light.x, 0.0), vec2(light.x, 0.0));
 }

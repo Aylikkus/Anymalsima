@@ -77,11 +77,13 @@ void RenderTarget::drawShadowCaster(MeshVariant mesh, const std::string* shader,
                                     std::vector<ShaderProperty*>&& uniforms,
                                     bool isStatic,
                                     std::array<float, 16>&& transform,
-                                    uint16_t view) {
+                                    uint16_t view,
+                                    const bgfx::InstanceDataBuffer* instances) {
     Command cmd;
     cmd.type = CommandType::DrawVertexBuffer;
     DrawVertexBufferCmd draw(mesh, shader, std::move(uniforms), isStatic,
                              std::move(transform), DrawLayer::SHADOW);
+    draw.instances = instances;
     draw.view = view;
     cmd.data = std::move(draw);
     commands.push_back(std::move(cmd));

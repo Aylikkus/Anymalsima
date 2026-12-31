@@ -72,6 +72,7 @@ add_library(game
     world/climate/room_air.cpp
     world/lighting/light_renderer.cpp
     world/lighting/light_shadows.cpp
+    world/lighting/sun_shadows.cpp
     world/lighting/lod_light_map.cpp
     world/sky/sky_occlusion_map.cpp
     world/sky/sky_diffuse_map.cpp

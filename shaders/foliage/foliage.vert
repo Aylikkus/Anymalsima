@@ -31,43 +31,14 @@ uniform vec4 u_foliage;
 // x = world width in tiles, y = 1 sphere / 2 torus (LightRenderer).
 uniform vec4 u_sphere_sun;
 
-vec3 yawRotate(vec3 v, float c, float s)
-{
-    return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
-}
+#include "../foliage/position.sh"
 
 void main()
 {
     float c = cos(i_data0.w), s = sin(i_data0.w);
-    vec3 local = yawRotate(a_position * i_data1.xyz, c, s);
-    // Wind: tips sway most; each plant has its own phase, and a slow gust
-    // wave travels across the world.
-    float height = a_texcoord0.w;
-    vec3 world = i_data0.xyz + u_world_eye.xyz;
-    // The gust lattice must not use the signed chart position: a seam rebase
-    // reflects that position, so every crown would jump to another sway phase
-    // at the same instant. Use the canonical atlas point on a sphere. The
-    // lattice repeats every 128 tiles, so reduce to that period to keep the
-    // phase precise at large world coordinates.
-    vec2 windPosition = world.xz;
-    if (u_sphere_sun.y > 0.5 && u_sphere_sun.y < 1.5)
-        windPosition = sphereCanonicalAtlas(world.xz, u_sphere_sun.x).xy;
-    windPosition = mod(windPosition, vec2_splat(128.0));
-    const float cycle = 6.2831853 / 128.0;
-    float seed = i_data1.w * 6.2831853;
-    float phase = seed + cycle * dot(windPosition, vec2(4.0, 3.0));
-    float sidePhase = 1.3 * seed + cycle * dot(windPosition, vec2(5.0, 4.0));
-    float gust = 0.6 + 0.4 * sin(u_foliage.x * 0.35 +
-                                cycle * (windPosition.x + windPosition.y));
-    vec2 sway = vec2(sin(u_foliage.x * 1.7 + phase),
-                     cos(u_foliage.x * 1.3 + sidePhase));
-    float amplitude = u_foliage.z > 0.5
-        ? 0.3 * height
-        : height * height * (0.04 + 0.05 * max(a_position.y, 0.0));
-    local.xz += sway * (u_foliage.y * gust * amplitude);
-    vec3 rel = i_data0.xyz + local;
     bool falling = i_data1.w < 0.0;
-    if (falling) rel = mul(u_model[0], vec4(a_position, 1.0)).xyz;
+    vec3 rel = foliagePosition(a_position, a_texcoord0.w, i_data0, i_data1,
+                               c, s, falling);
     gl_Position = mul(u_viewProj, vec4(rel, 1.0));
     v_position = rel;
     v_normal = yawRotate(a_normal / max(i_data1.xyz, vec3_splat(0.01)), c, s);

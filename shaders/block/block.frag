@@ -299,7 +299,7 @@ void main()
     }
     vec3 sun = surfaceTurnNormal(surfaceSunDirection());
     vec3 unlit = color;
-    color = surfaceLight(geometric, normal, color, light, tint, blockDir,
+    color = surfaceLight(v_position, geometric, normal, color, light, tint, blockDir,
                          blockDirStrength, far, soft, sun, skyExposure,
                          topSkyExposure);
     if (v_layer < -4.5) color = moltenLight(unlit, color);

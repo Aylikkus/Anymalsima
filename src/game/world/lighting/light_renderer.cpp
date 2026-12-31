@@ -9,6 +9,7 @@
 #include "core/profiling.hpp"
 #include "render/render_views.hpp"
 #include "render/vertex.hpp"
+#include "world/lighting/sun_shadows.hpp"
 
 namespace {
 // Sampler stages; keep in sync with block.frag, terrain_lod.frag and
@@ -35,7 +36,8 @@ constexpr uint16_t InstanceStride = 48;
 }  // namespace
 
 LightRenderer::LightRenderer(IRenderer& renderer, int quality)
-    : shadowMaps(std::make_unique<LightShadows>(quality)) {
+    : shadowMaps(std::make_unique<LightShadows>(quality)),
+      sunMaps(std::make_unique<SunShadows>(quality)) {
     lights.initVec4Array("u_lights", MaxLights * 4);
     info.initVec4("u_light_info", {0, 0, 0, 0});
     sun.initVec4("u_sky_sun", SkyState{}.sun);
@@ -214,6 +216,7 @@ void LightRenderer::renderShadows(RenderTarget& target,
                                   double now) {
     ANYM_PROFILE_ZONE_NAMED("Lighting/Shadow casters");
     shadowMaps->render(target, casters, now);
+    sunMaps->render(target, casters, skyState, {eye.x, eye.y, eye.z});
     RenderViews::applyOrder(RenderViews::MaxShadowViews);
     fillLightUniforms();
 }
@@ -263,6 +266,7 @@ void LightRenderer::fillLightUniforms() {
 void LightRenderer::appendUniforms(std::vector<ShaderProperty*>& uniforms,
                                    Program program) {
     const bool block = program == Program::Block;
+    sunMaps->appendUniforms(uniforms);
     uniforms.push_back(&lights);
     uniforms.push_back(&info);
     uniforms.push_back(&sun);
@@ -282,6 +286,19 @@ void LightRenderer::drawGlare(RenderTarget& target, const Camera& camera,
                               Vec2 viewport) {
     activeGlares = 0;
     if (!registry) return;
+    if (!camera.underwater && !sunMaps->faces.empty()) {
+        const auto& s =
+            skyState.localSun[3] > .5f ? skyState.localSun : skyState.sun;
+        const auto look = camera.direction();
+        if (look.x * s[0] + look.y * s[1] + look.z * s[2] > .55f) {
+            static const std::string glare = "sun_glare";
+            std::vector<ShaderProperty*> uniforms{&sun, &localSun};
+            sunMaps->appendUniforms(uniforms);
+            target.drawVertexBuffer(quad.get(), &glare, std::move(uniforms),
+                                    true, relativeTransform(camera, 0, 0, 0),
+                                    DrawLayer::GAME_GLOW);
+        }
+    }
     const auto eye = camera.eyeD();
     struct Candidate {
         const LightSource* source;
