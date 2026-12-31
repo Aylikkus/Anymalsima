@@ -38,36 +38,45 @@ class GroundCoverGenerator {
 
     // Legacy region-level selection: the region's land and sea-level height
     // decide placement. Kept for older saves and fixtures.
-    static GroundCoverProfile select(
-        const Region& r, uint8_t soilId, const IAssets& assets, uint32_t seed,
-        const features::Context* context = nullptr) {
+    // allowBaseSoil lets an edit or cover regrowth use a soil block that has
+    // no separate topsoil variant (such as peat); generation keeps the
+    // topsoil-only gate so existing worlds stay unchanged.
+    static GroundCoverProfile select(const Region& r, uint8_t soilId,
+                                     const IAssets& assets, uint32_t seed,
+                                     const features::Context* context = nullptr,
+                                     bool allowBaseSoil = false) {
         return selectImpl(r, soilId, assets, seed,
-                          r.land_height_m < SEA_LEVEL_Y, false, context);
+                          r.land_height_m < SEA_LEVEL_Y, false, context,
+                          allowBaseSoil);
     }
 
     // Column-state selection: dry columns in a water region evaluate land
     // cover rules as exposed shore, while submerged columns evaluate
     // underwater rules (allow_underwater and water land types).
-    static GroundCoverProfile select(
-        const Region& r, uint8_t soilId, const IAssets& assets, uint32_t seed,
-        bool submerged, const features::Context* context = nullptr) {
-        return selectImpl(r, soilId, assets, seed, submerged, true, context);
+    static GroundCoverProfile select(const Region& r, uint8_t soilId,
+                                     const IAssets& assets, uint32_t seed,
+                                     bool submerged,
+                                     const features::Context* context = nullptr,
+                                     bool allowBaseSoil = false) {
+        return selectImpl(r, soilId, assets, seed, submerged, true, context,
+                          allowBaseSoil);
     }
 
    private:
-    // soilId: the soil the region selected (SoilGenerator::select). Covers
-    // grow on topsoil, so a region without topsoil (no vegetation, or a soil
-    // without a topsoil variant) gets none.
+    // soilId: the soil the region selected (SoilGenerator::select). During
+    // generation covers grow only on the topsoil variant, so a region without
+    // topsoil (no vegetation, or a soil without a topsoil variant) gets none.
     static GroundCoverProfile selectImpl(const Region& r, uint8_t soilId,
                                          const IAssets& assets, uint32_t seed,
                                          bool submerged, bool columnState,
-                                         const features::Context* context) {
+                                         const features::Context* context,
+                                         bool allowBaseSoil) {
         GroundCoverProfile result;
         if (!soilId || !assets.hasStorage<GroundCover>() ||
             !assets.hasStorage<Soil>())
             return result;
         const auto& soil = assets.getStorage<Soil>().get(soilId);
-        if (!soil.topsoil_block_name) return result;
+        if (!soil.topsoil_block_name && !allowBaseSoil) return result;
         const auto& properties = soil.propertiesFor(true);
         Region placement = r;
         if (columnState) placement.land = placementLand(r.land, submerged);

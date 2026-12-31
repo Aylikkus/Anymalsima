@@ -63,9 +63,11 @@ inline uint64_t editKey(unsigned chunkX, unsigned chunkZ) {
 // Keyed by editKey(chunk column). World-wide, independent of regions, so a
 // structure crossing region borders stays complete when one region unloads.
 namespace grass {
-enum class State : uint8_t { Cut, Cleared, Planted, PlantedCut };
+enum class State : uint8_t { Cut, Cleared, Planted, PlantedCut, Regrowing };
 struct Event {
     State state;
+    // Regrowing natural cover uses species 0 when no dense-grass recipe
+    // matches its cover; other events name their species.
     uint8_t species, block, cover, density;
     double day;
     bool operator==(const Event&) const = default;

@@ -42,6 +42,8 @@ struct Soil {
     std::array<int, 2> depth_m{1, 4};
     std::array<int, 2> topsoil_depth_m{1, 1};
     SoilProperties properties;
+    // Surface properties used by ground cover and plants. Defaults to
+    // `properties`; may exist without a separate topsoil block (peat).
     std::optional<SoilProperties> topsoil_properties;
     std::vector<SoilPlacement> placement;
 
@@ -136,8 +138,6 @@ inline void from_json(const Json& j, Soil& s) {
     j.at("properties").get_to(s.properties);
     if (j.contains("topsoil_properties"))
         s.topsoil_properties = j.at("topsoil_properties").get<SoilProperties>();
-    if (s.topsoil_properties && !s.topsoil_block_name)
-        throw std::runtime_error("topsoil properties require a topsoil block");
     if (!j.at("placement").is_array() || j.at("placement").empty())
         throw std::runtime_error(
             "soil placement must contain at least one rule");

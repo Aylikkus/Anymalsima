@@ -9,6 +9,9 @@
 namespace terrain_edits_codec {
 namespace {
 constexpr uint16_t EditSectionVersion = 4;
+// Current format: includes grass::State::Regrowing (species 0 for natural
+// regrowth).
+constexpr uint16_t GrassSectionVersion = 2;
 constexpr uint16_t TilesPerSlab = Chunk::SIZE_X * Chunk::SIZE_Y * Chunk::SIZE_Z;
 constexpr uint32_t MaxColumns = 1u << 24;
 }  // namespace
@@ -60,7 +63,7 @@ Bytes encode(const EditMap& columns, const SectionContainer& extra) {
                 grassData.write(e.day);
             }
         }
-        container.put("GRAS", 1, grassData.take());
+        container.put("GRAS", GrassSectionVersion, grassData.take());
     }
     return container.encode();
 }
@@ -152,7 +155,7 @@ File decode(ByteView bytes) {
         if (!in.atEnd()) throw SerializationError("trailing EDIT data");
     }
     if (const auto* section = file.extra.find("GRAS")) {
-        if (section->version != 1)
+        if (section->version != GrassSectionVersion)
             throw SerializationError("unsupported GRAS version");
         BinaryReader in(section->data);
         auto count = in.read<uint32_t>();
@@ -172,11 +175,13 @@ File decode(ByteView bytes) {
                 grass::Event e{in.read<grass::State>(), in.read<uint8_t>(),
                                in.read<uint8_t>(),      in.read<uint8_t>(),
                                in.read<uint8_t>(),      in.read<double>()};
+                const bool natural =
+                    e.state == grass::State::Regrowing && !e.species;
                 if (i >= WORLD_HEIGHT_Y * 256 ||
-                    e.state > grass::State::PlantedCut || !e.species ||
-                    !e.block || !e.cover || !e.density || e.density > 15 ||
-                    !std::isfinite(e.day) || e.day < 0 || e.day > 1e9 ||
-                    !cells->emplace(i, e).second)
+                    e.state > grass::State::Regrowing ||
+                    (!e.species && !natural) || !e.block || !e.cover ||
+                    !e.density || e.density > 15 || !std::isfinite(e.day) ||
+                    e.day < 0 || e.day > 1e9 || !cells->emplace(i, e).second)
                     throw SerializationError("invalid GRAS event");
             }
         }

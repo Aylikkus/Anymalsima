@@ -391,6 +391,16 @@ TEST(flora_runtime_content) {
     const auto sand = soils.get("soils.sand").id;
     EQUAL(int(GroundCoverGenerator::select(hot, sand, assets, 3).cover_id), 0,
           "unsuitable topsoil remains bare");
+    const auto peat = soils.get("soils.peat").id;
+    EQUAL(int(GroundCoverGenerator::select(plains(), peat, assets, 3).cover_id),
+          0, "generation keeps base-only soils bare");
+    EQUAL(assets.getStorage<GroundCover>()
+              .get(GroundCoverGenerator::select(plains(), peat, assets, 3,
+                                                false, nullptr, true)
+                       .cover_id)
+              .name,
+          std::string("ground_covers.meadow_grass"),
+          "edited peat accepts cover");
 }
 
 TEST(dense_grass_recipe) {

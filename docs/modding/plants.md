@@ -72,7 +72,12 @@ out match everything.
 
 A region gets one ground cover per column water state, chosen from the
 covers whose soil, climate and vegetation rules match it (highest `priority`
-wins). Cover grows on the top **topsoil** tile. An exposed column inside a
+wins). Generated cover grows on the top **topsoil** tile. After edits, cover
+can establish on any soil block, including base soil exposed by digging or a
+base-only soil such as peat; a base-only soil uses its `topsoil_properties`
+for cover selection. Recolonisation starts bare, then appears as tiny roots
+and grows both overlay and blades to full density over the grass recipe's
+`maturity_days` (12 by default). An exposed column inside a
 `Water` or `Deep Water` region evaluates land rules as `Shore`; a submerged
 column evaluates water land rules and can use a cover with
 `allow_underwater: true`. From generator 33 its **density** (0 to 1) is the
@@ -581,6 +586,6 @@ effects. A planted patch uses the cover appropriate to its soil and climate.
 | `minimum_growth`, `yield` | 0.55 and [1,5]. Coverage, mature height and growth scale the count between integer bounds. Keep the maximum within the item's stack size. |
 
 In a developer build open F3 → Plant and harvest. Arm a grass tool and
-click topsoil. Cutting leaves the overlay. Uprooting mature grass gives one
+click any soil block. Cutting leaves the overlay. Uprooting mature grass gives one
 seed and clears the overlay until sowing. Ordinary Harvest handles individual
 plants independently. Generator 94 requires a fresh world.

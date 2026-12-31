@@ -355,8 +355,26 @@ float SurfaceSampler::grassHeight(int x, int z) {
                 if (chunk->tiles[z % 16][y][x % 16].isSolid()) return 0;
         }
     }
-    if (event && event->block == tile.block_id)
-        tile.setCover(event->cover, event->density);
+    if (event && event->block == tile.block_id) {
+        uint8_t density = event->density;
+        if (event->state == grass::State::Regrowing) {
+            double duration = grass::DefaultMaturityDays;
+            for (const auto& r : grassRules->grass())
+                if (r.site.id == event->species) {
+                    duration = r.recipe.maturity;
+                    break;
+                }
+            const double growth = std::clamp((edits->grassDay - event->day) *
+                                                 world.growthRateAt(x, z) /
+                                                 std::max(duration, .01),
+                                             0., 1.);
+            if (growth < 0.05) return 0;
+            density =
+                uint8_t(std::clamp(int(std::lround(event->density * growth)), 1,
+                                   int(event->density)));
+        }
+        tile.setCover(event->cover, density);
+    }
     auto patch = grass::at(*grassRules, world, x, c.surfaceY, z, tile, event,
                            edits ? edits->grassDay : 0);
     if (!patch.rule ||
@@ -378,6 +396,23 @@ CoverTexel SurfaceSampler::cover(int x, int z) {
             auto soil = column.soil;
             soil.cover = e->cover;
             soil.coverDensity = e->density;
+            if (e->state == grass::State::Regrowing) {
+                if (!grassRules)
+                    grassRules = std::make_shared<FloraSpeciesTable>(assets);
+                double duration = grass::DefaultMaturityDays;
+                for (const auto& r : grassRules->grass())
+                    if (r.site.id == e->species) {
+                        duration = r.recipe.maturity;
+                        break;
+                    }
+                const double growth = std::clamp(
+                    (edits->grassDay - e->day) * world.growthRateAt(wx, wz) /
+                        std::max(duration, .01),
+                    0., 1.);
+                if (growth < 0.05) return {};
+                soil.coverDensity = uint8_t(std::clamp(
+                    int(std::lround(e->density * growth)), 1, int(e->density)));
+            }
             return generatedCover(x, z, soil);
         }
     }

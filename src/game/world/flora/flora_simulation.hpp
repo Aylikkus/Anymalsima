@@ -50,8 +50,10 @@ bool advanceFlora(FloraLayer& layer, const DataStorage<Flora>& species,
 //     by generation: its plants are re-sampled at equilibrium, as
 //     generation would place them in the current epoch (CatchUpDays long),
 //     with ages spread over their lives. Bounded cost after any absence;
-//   - ground cover regrows on exposed topsoil (after edits) while loaded:
-//     it appears after about a day and thickens to the generated density.
+//   - ground cover recolonises exposed soil (after edits) while loaded: a
+//     saved Regrowing event starts from tiny roots with no visible cover,
+//     then blades and overlay rise together to the generated density over
+//     the grass recipe's maturity (12 days by default).
 // Harvesting is the hook for the future items system.
 class TerrainEdits;
 class FloraSimulation {
@@ -68,9 +70,10 @@ class FloraSimulation {
     static constexpr double CrowdPlants = 3;
     static constexpr int SweepsPerUpdate = 4;
     static constexpr int CoverChunksPerUpdate = 4;
-    // Cover regrowth: days until it appears, then density levels per day.
-    static constexpr double CoverAppearDays = 1;
-    static constexpr double CoverLevelsPerDay = 2;
+    // Cover regrowth: fallback maturity when no dense-grass recipe matches,
+    // and the growth fraction before roots/overlay become visible.
+    static constexpr double CoverMaturityDays = 12;  // grass::Default
+    static constexpr double CoverRootsGrowth = 0.05;
 
     FloraSimulation(ChunkManager& chunks, const IAssets& assets,
                     const World& world, const SkyHeightMap& sky);
@@ -78,8 +81,8 @@ class FloraSimulation {
     FloraSimulation(const FloraSimulation&) = delete;
     FloraSimulation& operator=(const FloraSimulation&) = delete;
 
-    // Tiles changed by the editor may expose topsoil for cover regrowth.
-    void setGrassEdits(TerrainEdits* e) { grassEdits = e; }
+    // Tiles changed by the editor may expose soil for cover regrowth.
+    void setGrassEdits(TerrainEdits* e);
     void watch(WorldEditor& editor);
     void update(double today);
 
@@ -170,7 +173,6 @@ class FloraSimulation {
         return (uint64_t(uint32_t(binX)) << 32) | uint32_t(binZ);
     }
     std::unordered_set<ChunkCoord> coverPending;
-    std::unordered_map<ChunkCoord, double> coverSince;
     Signal<const ChunkCoord&>::Connection readyConnection, removedConnection;
     Signal<const BlockChange&>::Connection editConnection;
     double lastToday = 0;

@@ -5,6 +5,7 @@
 
 #include "core/profiling.hpp"
 #include "world/editing/terrain_edits.hpp"
+#include "world/flora/grass.hpp"
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
@@ -49,6 +50,19 @@ void forPlantsNear(const ChunkManager& chunks, int64_t x, int y, int64_t z,
         }
 }
 
+// Whether the saved grass column has a regrowing patch in chunk slab `slabY`.
+bool hasRegrowingInSlab(const std::shared_ptr<const EditMap>& edits,
+                        const ChunkCoord& coord) {
+    if (!edits || edits->fields.empty()) return false;
+    const auto found = edits->fields.find(editKey(coord.x, coord.z));
+    if (found == edits->fields.end() || !found->second) return false;
+    for (const auto& [cell, event] : *found->second)
+        if (event.state == grass::State::Regrowing &&
+            (cell / 256) / Chunk::SIZE_Y == coord.y)
+            return true;
+    return false;
+}
+
 }  // namespace
 
 bool advanceFlora(FloraLayer& layer, const DataStorage<Flora>& species,
@@ -84,36 +98,47 @@ FloraSimulation::FloraSimulation(ChunkManager& chunks, const IAssets& assets,
     : chunks(chunks), assets(assets), world(world), sky(sky) {
     readyConnection = chunks.becameReady.connect([this](const ChunkCoord& c) {
         loaded.push_back(c);
-        // Saved edits may have left topsoil without cover.
-        if (this->chunks.isEdited(c)) {
+        // Saved edits may have left soil without cover, and saved regrowth
+        // events need their tile density caught up.
+        const auto snapshot = grassEdits ? grassEdits->snapshot() : nullptr;
+        if (this->chunks.isEdited(c) || hasRegrowingInSlab(snapshot, c)) {
             coverPending.insert(c);
-            coverSince.try_emplace(c, lastToday);
             // A saved floor edit may affect a footprint anchored in one
             // of the neighbouring chunks, including across wrapped X.
-            const auto wrap = this->chunks.wrap();
-            for (int dz = -1; dz <= 1; ++dz)
-                for (int dx = -1; dx <= 1; ++dx) {
-                    if (!dx && !dz) continue;
-                    const auto x = wrap.wrapChunk(int64_t(c.x) + dx);
-                    const auto z = int64_t(c.z) + dz;
-                    if (x < 0 || z < 0) continue;
-                    const ChunkCoord neighbor{unsigned(x), c.y, unsigned(z)};
-                    if (this->chunks.flora(neighbor))
-                        loaded.push_back(neighbor);
-                }
+            if (this->chunks.isEdited(c)) {
+                const auto wrap = this->chunks.wrap();
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (!dx && !dz) continue;
+                        const auto x = wrap.wrapChunk(int64_t(c.x) + dx);
+                        const auto z = int64_t(c.z) + dz;
+                        if (x < 0 || z < 0) continue;
+                        const ChunkCoord neighbor{unsigned(x), c.y,
+                                                  unsigned(z)};
+                        if (this->chunks.flora(neighbor))
+                            loaded.push_back(neighbor);
+                    }
+            }
         }
     });
-    removedConnection =
-        this->chunks.removed.connect([this](const ChunkCoord& c) {
-            coverPending.erase(c);
-            coverSince.erase(c);
-        });
+    removedConnection = this->chunks.removed.connect(
+        [this](const ChunkCoord& c) { coverPending.erase(c); });
 }
 
 FloraSimulation::~FloraSimulation() {
     chunks.becameReady.disconnect(readyConnection);
     chunks.removed.disconnect(removedConnection);
     if (editor) editor->blockChanged.disconnect(editConnection);
+}
+
+void FloraSimulation::setGrassEdits(TerrainEdits* e) {
+    grassEdits = e;
+    if (!grassEdits) return;
+    const auto snapshot = grassEdits->snapshot();
+    if (snapshot->fields.empty()) return;
+    chunks.forEachReady([&](const ChunkCoord& c, Chunk&) {
+        if (hasRegrowingInSlab(snapshot, c)) coverPending.insert(c);
+    });
 }
 
 double FloraSimulation::growthRateAt(const ChunkCoord& coord,
@@ -129,7 +154,7 @@ void FloraSimulation::watch(WorldEditor& value) {
     editConnection = editor->blockChanged.connect([this](const BlockChange& c) {
         if (grassEdits && c.before.block_id != c.after.block_id)
             grassEdits->setGrass(c.pos, std::nullopt);
-        // The changed tile and the one below it can be exposed topsoil.
+        // The changed tile and the one below it can be exposed soil.
         for (int dy : {0, -1}) {
             const int y = c.pos.y + dy;
             if (y < 0) continue;
@@ -137,8 +162,6 @@ void FloraSimulation::watch(WorldEditor& value) {
                                    unsigned(y / Chunk::SIZE_Y),
                                    unsigned(c.pos.z / Chunk::SIZE_Z)};
             coverPending.insert(coord);
-            // Restart the clock of a chunk only when it starts waiting.
-            coverSince.try_emplace(coord, lastToday);
         }
     });
 }
@@ -148,6 +171,22 @@ void FloraSimulation::update(double today) {
     if (grassEdits)
         grassEdits->growGrass(
             today, [&](TilePos p, const grass::Event& e, double day) {
+                double duration = 0;
+                if (e.state == grass::State::Regrowing) {
+                    duration = CoverMaturityDays;
+                    for (const auto& r : chunks.floraSpecies().grass())
+                        if (r.site.id == e.species) {
+                            duration = r.recipe.maturity;
+                            break;
+                        }
+                    if ((day - e.day) * world.growthRateAt(p.x, p.z) < duration)
+                        return false;
+                    // Keep the event until the saved tile reaches its target
+                    // density (or the chunk is loaded again).
+                    const Tile* tile = chunks.tileAt(p.x, p.y, p.z);
+                    return tile && tile->cover == e.cover &&
+                           tile->coverDensity() >= e.density;
+                }
                 for (const auto& r : chunks.floraSpecies().grass())
                     if (r.site.id == e.species)
                         return (day - e.day) * world.growthRateAt(p.x, p.z) >=
@@ -204,10 +243,8 @@ void FloraSimulation::update(double today) {
             if (int(batch.size()) >= CoverChunksPerUpdate) break;
         }
         for (const auto& c : batch) {
-            if (!chunks.isReady(c) || !regrowCover(c, today)) {
+            if (!chunks.isReady(c) || !regrowCover(c, today))
                 coverPending.erase(c);
-                coverSince.erase(c);
-            }
         }
     }
     ANYM_PROFILE_PLOT("Flora/Loaded backlog", int64_t(loaded.size()));
@@ -749,12 +786,12 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
     if (!columns) return false;
     const auto skyTile = sky.tile(coord.x, coord.z);
     if (!skyTile) return true;
-    const auto since = coverSince.try_emplace(coord, today).first->second;
-    const double elapsed = today - since;
     const bool qualityMode = chunks.usesSoilQuality();
     const auto& table = chunks.floraSpecies();
     // Cover needs open sky: the tile above, possibly in the chunk above.
     const Chunk* upper = chunks.getChunk({coord.x, coord.y + 1, coord.z});
+    const auto edits = grassEdits ? grassEdits->snapshot() : nullptr;
+    std::vector<std::pair<TilePos, grass::Event>> started;
     bool pending = false, modified = false;
     chunks.withChunkLocked(coord, [&](Chunk& chunk) {
         for (int z = 0; z < Chunk::SIZE_Z; ++z)
@@ -763,29 +800,28 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                     Tile& tile = chunk.tiles[z][y][x];
                     const auto [soilId, topsoil] =
                         table.soilOfBlock(tile.block_id);
-                    if (!tile.isSolid() || !topsoil) continue;
+                    if (!tile.isSolid() || !soilId) continue;
                     const int worldX = int(coord.x) * Chunk::SIZE_X + x;
                     const int worldZ = int(coord.z) * Chunk::SIZE_Z + z;
-                    if (grassEdits) {
-                        const auto* event = grassEdits->snapshot()->grassAt(
-                            {worldX, int(coord.y) * Chunk::SIZE_Y + y, worldZ});
-                        if (event && event->state == grass::State::Cleared)
-                            continue;
-                    }
+                    const int tileY = int(coord.y) * Chunk::SIZE_Y + y;
+                    const auto* event =
+                        edits ? edits->grassAt({worldX, tileY, worldZ})
+                              : nullptr;
+                    if (event && event->state == grass::State::Cleared)
+                        continue;
                     const auto& column =
                         columns->columns[z * Chunk::SIZE_X + x];
                     uint8_t cover = column.soil.cover;
                     int target = column.soil.coverDensity;
+                    bool submerged = false;
                     if (qualityMode) {
                         // Evaluate the supporting soil that is there now,
                         // including a replacement at another Y in the column.
-                        const int tileY = int(coord.y) * Chunk::SIZE_Y + y;
                         const bool roof =
                             column.overhang() && tileY == column.surface_y;
-                        const bool submerged =
-                            column.water.wet() &&
-                            (!roof ||
-                             column.water.surfaceY > column.surface_y + 1);
+                        submerged = column.water.wet() &&
+                                    (!roof || column.water.surfaceY >
+                                                  column.surface_y + 1);
                         const auto profile = chunks.coverProfileAt(
                             worldX, worldZ, soilId, submerged);
                         if (!profile.cover_id) continue;
@@ -808,35 +844,99 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                                             ? &chunk.tiles[z][y + 1][x]
                                         : upper ? &upper->tiles[z][0][x]
                                                 : nullptr;
-                    const int worldY = int(coord.y) * Chunk::SIZE_Y + y + 1;
+                    const int worldY = tileY + 1;
                     const int index = sky::Tile::index(x, z);
                     if (above && !above->isAir()) continue;
                     const int density = tile.cover ? tile.coverDensity() : 0;
                     if (density >= target) continue;
-                    // Better soil also shortens the wait and thickens faster.
-                    const double rate =
-                        qualityMode ? chunks.growthRateAt(worldX, worldZ) : 1.0;
-                    const double effective = elapsed * rate;
-                    if (effective < CoverAppearDays) {
-                        pending = true;
-                        continue;
-                    }
-                    const int levels = 1 + int((effective - CoverAppearDays) *
-                                               CoverLevelsPerDay);
                     if (skyTile->direct(index, worldY) < 15) {
                         pending = true;
                         continue;
                     }
                     if (!above && skyTile->top(index) == worldY) continue;
-                    const int next = std::min(target, levels);
-                    if (next > density) {
-                        tile.setCover(cover, uint8_t(next));
-                        modified = true;
+                    const double rate =
+                        qualityMode ? chunks.growthRateAt(worldX, worldZ) : 1.0;
+                    const bool regrowing =
+                        event && event->state == grass::State::Regrowing &&
+                        event->block == tile.block_id && event->cover == cover;
+                    if (regrowing) {
+                        double duration = CoverMaturityDays;
+                        for (const auto& r : table.grass())
+                            if (r.site.id == event->species) {
+                                duration = r.recipe.maturity;
+                                break;
+                            }
+                        const double growth =
+                            std::clamp((today - event->day) * rate /
+                                           std::max(duration, .01),
+                                       0., 1.);
+                        if (growth < CoverRootsGrowth) {
+                            pending = true;
+                            continue;
+                        }
+                        const int next = std::clamp(
+                            int(std::lround(target * growth)), 1, target);
+                        if (!tile.cover || next > density) {
+                            tile.setCover(cover,
+                                          uint8_t(std::max(next, density)));
+                            modified = true;
+                        }
+                        if (tile.coverDensity() < target || growth < 1.)
+                            pending = true;
+                        continue;
                     }
-                    if (next < target) pending = true;
+                    // Begin natural recolonisation at the current world day.
+                    // The tile stays bare until growth reaches the roots
+                    // threshold, then cover and blades grow together.
+                    uint8_t species = 0;
+                    if (!table.grass().empty() && !world.regions.empty() &&
+                        size_t(worldZ / WorldWrap::RegionSize) <
+                            size_t(world.height) &&
+                        size_t(worldX / WorldWrap::RegionSize) <
+                            size_t(world.width)) {
+                        FloraSite site;
+                        site.surfaceY = tileY;
+                        site.slope = column.slope;
+                        site.cover = cover;
+                        site.coverDensity = uint8_t(target);
+                        site.soil = soilId;
+                        site.topsoil = topsoil;
+                        site.region =
+                            &world.regions
+                                 [size_t(worldZ / WorldWrap::RegionSize) *
+                                      world.width +
+                                  size_t(worldX / WorldWrap::RegionSize)];
+                        site.submerged = submerged;
+                        site.sea = column.water.wet() && !column.water.reach &&
+                                   column.water.body <= GeneratedHydrology::Sea;
+                        site.frozen = false;
+                        site.waterDepth =
+                            column.water.wet()
+                                ? std::max(0, column.water.depth(tileY))
+                                : 0;
+                        site.generatorVersion = world.generatorVersion;
+                        site.oasisBank =
+                            landforms::oasisBankAt(world, worldX, worldZ);
+                        site.saltFlat =
+                            landforms::saltFlatAt(world, worldX, worldZ);
+                        site.context = world.featureContext.get();
+                        const auto patch = grass::sample(
+                            table, world, worldX, worldZ, site,
+                            world.soilQualityAt(worldX, worldZ), 0);
+                        if (patch.rule) species = patch.rule->site.id;
+                    }
+                    started.push_back(
+                        {{worldX, tileY, worldZ},
+                         grass::Event{grass::State::Regrowing, species,
+                                      tile.block_id, cover, uint8_t(target),
+                                      today}});
+                    pending = true;
                 }
     });
     if (modified) chunks.markModified(coord);
+    if (grassEdits)
+        for (const auto& [pos, event] : started)
+            grassEdits->setGrass(pos, event);
     return pending;
 }
 

@@ -591,9 +591,15 @@ Each step builds, runs and is testable on its own.
   remembers the day a chunk was last advanced. A layer whose only change is
   this stamp is not marked for saving.
 - Cover regrowth: chunks touched by edits (and saved edited chunks when
-  loaded) are watched; exposed topsoil with open sky (sun exposure 15) gets
-  the column's generated cover back after a day, thickening by two density
-  levels per day to the generated density. It runs while loaded only.
+  loaded) are watched; exposed soil with open sky (sun exposure 15) starts a
+  saved `Regrowing` event at the current day. The tile stays bare until a
+  small roots threshold, then its cover density and blades grow together from
+  tiny roots to the generated density over the grass recipe's maturity (12
+  days by default), accelerated by soil quality. Any soil block is eligible,
+  including base soil exposed by digging and base-only soils such as peat
+  (which use their `topsoil_properties` for cover selection). Recovered
+  natural events compact away once the tile reaches its target density. It
+  runs while loaded only, and catches up on reload.
 
 ### Step 8: spreading, death replacement and harvest (done)
 
@@ -675,8 +681,8 @@ Tables, beds, torches: data-defined objects placed by the player.
   rock and air columns.
 - Ground-cover density on eligible topsoil is `round(15 × min(q, 50) / 50)`
   times the existing slope falloff. Generated chunks, distant LOD cover and
-  edit regrowth share it; regrowth evaluates the current topsoil block at
-  any Y. The old `density_noise` fields remain for pre-33 worlds.
+  edit regrowth share it; regrowth evaluates the current soil block at any
+  Y. The old `density_noise` fields remain for pre-33 worlds.
 - Growth uses `soil_quality::growthRate` (1.0 through 50, linear to 1.5 at
   100). Plant stage/harvest age compresses the juvenile phase and harvest
   regrowth waits are divided by the rate; seed cycles and tree wood, roots,

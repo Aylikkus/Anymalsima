@@ -365,18 +365,24 @@ Complementary foliage dither overlaps bands ending at 18, 50 and 120 m
 on High. Medium scales these by 0.875 and Low by 0.75. The renderer counts
 transient bytes and submitted triangles. Timing follows in step 9.
 
-6. GRAS v1 is an optional section of terrain_edits.dat. This is the
-authoritative copy, grouped by chunk column with Y and local X/Z in the
-cell index. It travels in immutable terrain snapshots, avoiding a second
-world index and startup scans of every region. A malformed section stops
-loading instead of silently resetting harvests. Growth uses elapsed days,
-including time under cover. Obstacles hide blades and block actions.
-Natural cuts expire, while planted roots and deliberate clearings persist.
+6. GRAS v2 is an optional section of terrain_edits.dat.
+This is the authoritative copy, grouped by chunk column with Y and local
+X/Z in the cell index. It travels in immutable terrain snapshots, avoiding
+a second world index and startup scans of every region. A malformed section
+stops loading instead of silently resetting harvests. Growth uses elapsed
+days, including time under cover. Obstacles hide blades and block actions.
+Natural cuts and `Regrowing` natural cover expire, while planted roots and
+deliberate clearings persist. Regrowing starts with bare soil, appears as
+tiny roots after a short threshold, then raises both cover density and
+blade height to mature size over the grass recipe's maturity.
 
 7. F3 → Plant and harvest arms one supporting tile at a time. Uprooting a
-mature patch returns one seed. Sow consumes one seed. The saved developer
-inventory shows its contents in the same panel. The action test exercises
-double cutting, recovery, seed accounting and a failed sow.
+mature patch returns one seed. Sow consumes one seed. Grass tools and cover
+regrowth accept any soil block, including base soil exposed by digging and
+base-only soils such as peat; generation still selects covers only for
+topsoil variants. The saved developer inventory shows its contents in the
+same panel. The action test exercises double cutting, recovery, seed
+accounting and a failed sow.
 
 8. The distant terrain sampler reads the same immutable grass events and
 growth day. The first extra-triangle implementation exceeded the Low memory budget.

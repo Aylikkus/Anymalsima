@@ -3,10 +3,12 @@
 
 #include "flora_assets.hpp"
 #include "world/climate/world_clock.hpp"
+#include "world/editing/terrain_edits.hpp"
 #include "world/editing/world_editor.hpp"
 #include "world/flora/flora_generator.hpp"
 #include "world/flora/flora_mesh_builder.hpp"
 #include "world/flora/flora_simulation.hpp"
+#include "world/flora/grass.hpp"
 #include "world/lighting/diffuse_skylight.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/region_file.hpp"
@@ -757,7 +759,9 @@ TEST(flora_simulation_spread_harvest_regrow) {
         return c.x > 16 && c.x < 20 && c.z > 16 && c.z < 20;
     };
     f.prepareSky(all);
+    TerrainEdits edits;
     FloraSimulation sim(*f.chunks, f.assets, f.world, *f.skyMap);
+    sim.setGrassEdits(&edits);
     sim.watch(editor);
     const auto count = [&] {
         size_t n = 0;
@@ -916,7 +920,9 @@ TEST(flora_simulation_spread_harvest_regrow) {
         settle(day + 0.5);
         CHECK(f.chunks->tileAt(grass->x, grass->y, grass->z)->cover == 0);
         settle(day + 1.2);
-        CHECK(f.chunks->tileAt(grass->x, grass->y, grass->z)->cover != 0);
+        const int early =
+            f.chunks->tileAt(grass->x, grass->y, grass->z)->coverDensity();
+        CHECK(early > 0 && early < density);
         settle(day + 20);
         EQUAL(
             int(f.chunks->tileAt(grass->x, grass->y, grass->z)->coverDensity()),
@@ -1146,6 +1152,10 @@ TEST(dense_grass_save) {
         edits.setGrass(p, event);
         event.state = grass::State(int(event.state) + 1);
     }
+    auto regrow = event;
+    regrow.state = grass::State::Regrowing;
+    regrow.species = 0;  // natural regrowth without dense grass
+    edits.setGrass({17, 20, 0}, regrow);
     CHECK(natural->fields.empty());
     auto bytes = terrain_edits_codec::encode(*edits.snapshot());
     auto restored = terrain_edits_codec::decode(bytes);
@@ -1154,8 +1164,12 @@ TEST(dense_grass_save) {
           grass::State::Cleared);
     CHECK(restored.columns.grassAt({16, 20, 0})->state ==
           grass::State::Planted);
+    CHECK(restored.columns.grassAt({17, 20, 0})->state ==
+          grass::State::Regrowing);
+    CHECK(restored.columns.grassAt({17, 20, 0})->species == 0);
     edits.growGrass(99, [](auto, auto, double) { return true; });
     CHECK(!edits.snapshot()->grassAt({15, 20, 0}));
+    CHECK(!edits.snapshot()->grassAt({17, 20, 0}));
     CHECK(edits.snapshot()->grassAt({15, 36, 0}));
     event.day = -1;
     edits.setGrass({15, 20, 0}, event);
@@ -1165,6 +1179,107 @@ TEST(dense_grass_save) {
                 terrain_edits_codec::encode(*edits.snapshot()));
         },
         "bad event date");
+}
+
+TEST(flora_cover_regrows_on_any_soil) {
+    FloraStream f;
+    WorldEditor editor(*f.chunks, nullptr, f.assets.getStorage<Block>());
+    std::vector<ChunkCoord> surface;
+    for (unsigned cz = 16; cz < 19; ++cz)
+        for (unsigned cx = 16; cx < 19; ++cx) surface.push_back(f.load(cx, cz));
+    f.prepareSky(surface);
+    TerrainEdits edits;
+    FloraSimulation sim(*f.chunks, f.assets, f.world, *f.skyMap);
+    sim.setGrassEdits(&edits);
+    sim.watch(editor);
+    const auto settle = [&](double day) {
+        for (int i = 0; i < 200; ++i) sim.update(day);
+    };
+    settle(0.5);
+    const auto& table = f.chunks->floraSpecies();
+    const auto& blocks = f.assets.getStorage<Block>();
+    const auto& covers = f.assets.getStorage<GroundCover>();
+    const uint8_t peat = blocks.get(std::string("blocks.peat")).id;
+    const uint8_t meadow =
+        covers.get(std::string("ground_covers.meadow_grass")).id;
+    const auto findTopsoil = [&](const TilePos& avoid) {
+        std::optional<TilePos> found;
+        for (const auto& c : surface) {
+            f.chunks->withChunkLocked(c, [&](Chunk& chunk) {
+                for (int z = 2; z < 14 && !found; ++z)
+                    for (int x = 2; x < 14 && !found; ++x)
+                        for (int y = 1; y + 1 < 16 && !found; ++y) {
+                            const TilePos p{int(c.x) * 16 + x,
+                                            int(c.y) * 16 + y,
+                                            int(c.z) * 16 + z};
+                            if (p == avoid) continue;
+                            const auto& tile = chunk.tiles[z][y][x];
+                            const auto& below = chunk.tiles[z][y - 1][x];
+                            const auto [soil, topsoil] =
+                                table.soilOfBlock(tile.block_id);
+                            const auto [belowSoil, belowTopsoil] =
+                                table.soilOfBlock(below.block_id);
+                            if (!tile.isSolid() || !soil || !topsoil ||
+                                tile.coverDensity() < 4 ||
+                                !chunk.tiles[z][y + 1][x].isAir() ||
+                                !below.isSolid() || !belowSoil || belowTopsoil)
+                                continue;
+                            found = p;
+                        }
+            });
+            if (found) break;
+        }
+        return found;
+    };
+
+    // Digging away the topsoil exposes base soil, which still recolonises.
+    const auto dug = findTopsoil({});
+    CHECK(dug.has_value());
+    const TilePos exposed{dug->x, dug->y - 1, dug->z};
+    EQUAL(int(editor.removeBlock(*dug)), int(EditStatus::Applied), "dig");
+    const auto tileAt = [&](TilePos p) {
+        return f.chunks->tileAt(p.x, p.y, p.z);
+    };
+    CHECK(tileAt(*dug)->isAir());
+    const auto [baseSoil, baseTopsoil] =
+        table.soilOfBlock(tileAt(exposed)->block_id);
+    CHECK(baseSoil && !baseTopsoil);
+    settle(0.5);
+    CHECK(tileAt(exposed)->cover == 0);  // nothing visible at once
+    settle(0.8);
+    CHECK(tileAt(exposed)->cover == 0);  // still bare before roots
+    settle(1.2);
+    const int early = tileAt(exposed)->coverDensity();
+    CHECK(tileAt(exposed)->cover != 0 && early > 0 && early < 15);
+    const auto* regrowing = edits.snapshot()->grassAt(exposed);
+    CHECK(regrowing && regrowing->state == grass::State::Regrowing);
+    const auto earlyPatch =
+        grass::at(table, f.world, exposed.x, exposed.y, exposed.z,
+                  *tileAt(exposed), regrowing, 1.2);
+    CHECK(earlyPatch.rule && earlyPatch.height > .005f &&
+          earlyPatch.height < earlyPatch.mature * .25f);
+    settle(13.0);
+    CHECK(tileAt(exposed)->coverDensity() >= 4);
+
+    // Replacing soil with peat also becomes coverable after the edit.
+    const auto peatTile = findTopsoil(exposed);
+    CHECK(peatTile.has_value());
+    EQUAL(int(editor.setBlock(*peatTile, peat)), int(EditStatus::Applied),
+          "place peat");
+    const auto profile = f.chunks->coverProfileAt(
+        peatTile->x, peatTile->z, table.soilOfBlock(peat).first);
+    EQUAL(int(profile.cover_id), int(meadow), "peat cover profile");
+    CHECK(tileAt(*peatTile)->cover == 0);
+    settle(13.0);
+    CHECK(tileAt(*peatTile)->cover == 0);  // peat stays bare initially
+    settle(14.2);
+    const int peatEarly = tileAt(*peatTile)->coverDensity();
+    CHECK(tileAt(*peatTile)->cover != 0 && peatEarly > 0);
+    settle(26.0);
+    CHECK(tileAt(*peatTile)->coverDensity() > peatEarly);
+    settle(26.2);
+    const auto* peatEvent = edits.snapshot()->grassAt(*peatTile);
+    CHECK(peatEvent == nullptr);
 }
 
 #include "items/item_registry.hpp"

@@ -417,14 +417,16 @@ void TerrainEdits::growGrass(
         for (const auto& [cell, e] : *cells) {
             if (e.state == grass::State::Cleared) continue;
             auto p = grass::position(key, cell);
-            if (e.state != grass::State::Cut && mature(p, e, map->grassDay))
-                continue;
-            growing = true;
-            if (e.state == grass::State::Cut && mature(p, e, day)) {
+            const bool recovering = e.state == grass::State::Cut ||
+                                    e.state == grass::State::Regrowing;
+            if (recovering && mature(p, e, day)) {
                 if (!copy) copy = std::make_shared<grass::Column>(*cells);
                 copy->erase(cell);
                 dirty = true;
+                continue;
             }
+            if (!recovering && mature(p, e, map->grassDay)) continue;
+            growing = true;
         }
         if (copy) {
             if (copy->empty())

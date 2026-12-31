@@ -3430,7 +3430,8 @@ void GameplayState::useTool(int mouseX, int mouseY) {
             return;
         auto& table = chunkManager->floraSpecies();
         auto [soil, top] = table.soilOfBlock(ground->tile.block_id);
-        if (!soil || !top) return;
+        (void)top;  // Base soils can be sown and recolonised after edits.
+        if (!soil) return;
         auto cover = chunkManager->coverProfileAt(p.x, p.z, soil);
         auto action = tool == EditTool::CutGrass   ? grass::Action::Cut
                       : tool == EditTool::SowGrass ? grass::Action::Sow

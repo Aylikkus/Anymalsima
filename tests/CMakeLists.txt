@@ -1047,6 +1047,7 @@ foreach(case dense_grass_lod dense_grass_actions dense_grass_save dense_grass_me
              flora_world_clock flora_world_clock_torus_reference_sky
              flora_life_cycle
              flora_catchup_uses_direct_sky flora_simulation_spread_harvest_regrow
+             flora_cover_regrows_on_any_soil
              flora_rare_species
              flora_rare_species_persists)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})

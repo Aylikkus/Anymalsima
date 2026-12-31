@@ -4,6 +4,9 @@
 #include "world/world.hpp"
 
 namespace grass {
+// Fallback maturity for natural cover regrowth when no grass recipe matches.
+inline constexpr double DefaultMaturityDays = 12.0;
+
 struct Patch {
     const GrassRule* rule = nullptr;
     uint32_t seed = 0;
@@ -90,12 +93,13 @@ inline Patch at(const FloraSpeciesTable& table, const World& world, int x,
     auto patch = sample(table, world, x, z, s, q, event ? event->species : 0);
     if (!event || !patch.rule) return patch;
     const auto& g = patch.rule->recipe;
-    bool planted = event->state == State::Planted;
+    const bool seeded =
+        event->state == State::Planted || event->state == State::Regrowing;
     patch.growth =
         float(std::clamp((day - event->day) * soil_quality::growthRate(q) /
-                             (planted ? g.maturity : g.recovery),
+                             (seeded ? g.maturity : g.recovery),
                          0., 1.));
-    float initial = planted ? .005f : std::min(g.stubble, patch.mature * .5f);
+    float initial = seeded ? .005f : std::min(g.stubble, patch.mature * .5f);
     patch.height = std::lerp(initial, patch.mature, patch.growth);
     patch.biomass *= patch.growth;
     return patch;

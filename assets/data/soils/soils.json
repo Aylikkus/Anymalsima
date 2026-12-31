@@ -679,6 +679,13 @@
             "fertility": 0.3,
             "organic_content": 0.65
         },
+        "topsoil_properties": {
+            "porosity": 0.85,
+            "permeability": 0.2,
+            "water_retention": 0.95,
+            "fertility": 0.5,
+            "organic_content": 0.65
+        },
         "placement": [
             {
                 "required_features": [

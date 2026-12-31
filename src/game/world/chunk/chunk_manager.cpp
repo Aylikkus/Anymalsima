@@ -995,22 +995,25 @@ GroundCoverProfile ChunkManager::coverProfileAt(int64_t x, int64_t z,
                    unsigned(wz / TerrainTuning::RegionZ)};
     const auto& terrain = terrainNeighborhood(rc);
     const auto& region = terrain.at(rc.x, rc.y);
+    if (!soilId) return {};
     const bool contextual = terrainWorld.generatorVersion >=
                             WorldMeta::GroundCoverWaterColumnVersion;
-    if (!soilId || soilId == region.soil.soil_id) {
-        if (contextual && submerged) return region.submerged_cover;
-        return region.cover;
+    if (soilId == region.soil.soil_id) {
+        const auto& generated =
+            contextual && submerged ? region.submerged_cover : region.cover;
+        if (generated.cover_id) return generated;
     }
-    // A replaced substrate chooses its own cover from the region's climate
-    // and vegetation, while the quality comes from the column.
+    // A replaced or exposed substrate chooses its own cover from the region's
+    // climate and vegetation, while the quality comes from the column. Base
+    // soils without a topsoil variant (peat) are eligible here too.
     return contextual ? GroundCoverGenerator::select(
                             region.region, soilId, *soilAssets,
                             terrainWorld.genSettings.feature_seed, submerged,
-                            terrainWorld.featureContext.get())
+                            terrainWorld.featureContext.get(), true)
                       : GroundCoverGenerator::select(
                             region.region, soilId, *soilAssets,
                             terrainWorld.genSettings.feature_seed,
-                            terrainWorld.featureContext.get());
+                            terrainWorld.featureContext.get(), true);
 }
 
 bool ChunkManager::floraHabitatValid(const ChunkCoord& coord,
