@@ -1,48 +1,21 @@
 [
     {
         "name": "flora.grass_tuft",
-        "kind": "grass_tuft",
-        "footprint": {"radius_m": [0.15, 0.3]},
+        "kind": "dense_grass",
         "placement": {
             "ground_cover": {"required": ["ground_covers.meadow_grass", "ground_covers.steppe_grass"]},
-            "climate": [
-                {"allowed_land": ["Shore", "Plains", "Hills", "Mountains"]}
-            ],
-            "max_slope": 0.8,
-            "density_per_100m2": [40, 90],
-            "cluster": {"scale_m": 9, "threshold": 0.3},
+            "climate": [{}],
+            "max_slope": 1,
             "priority": 0
         },
-        "growth": {
-            "stages": {
-                "seedling": [2, 4],
-                "young": [5, 10],
-                "mature": [30, 60],
-                "withering": [5, 8]
-            },
-            "perennial": true,
-            "lifespan_days": [200, 400],
-            "spread": {
-                "radius_m": 1.5,
-                "chance_per_cycle": 0.6,
-                "seeds": [2, 4],
-                "germination": 0.6
-            }
-        },
-        "parts": [
-            {
-                "type": "blade",
-                "count": [7, 14],
-                "length_m": [0.25, 0.5],
-                "width_m": [0.03, 0.06],
-                "bend": [0.2, 0.5],
-                "spread_angle": [10, 35],
-                "normal_mode": "cylindrical",
-                "material": "foliage.grass_blade",
-                "color_variation": 0.1,
-                "stages": {"seedling": 0.3, "young": 0.7, "mature": 1.0, "withering": 0.9}
-            }
-        ]
+        "grass": {
+            "material": "foliage.grass_blade",
+            "short_m": [0.10, 0.30],
+            "tall_m": [0.45, 0.90],
+            "item": "core:hay",
+            "yield": [1, 5],
+            "seed": "core:grass_seed"
+        }
     },
     {
         "name": "flora.fern",

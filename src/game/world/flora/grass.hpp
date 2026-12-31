@@ -68,4 +68,20 @@ inline Patch sample(const FloraSpeciesTable& table, const World& world,
         multiplier(g, quality);
     return {best, visual, coverage, length, 1, length, coverage * length};
 }
+inline Patch at(const FloraSpeciesTable& table, const World& world, int x,
+                int y, int z, const Tile& tile) {
+    auto [soil, top] = table.soilOfBlock(tile.block_id);
+    if (!soil || !tile.coverDensity() || world.regions.empty()) return {};
+    FloraSite s;
+    s.region = &world.regions[size_t(z / WorldWrap::RegionSize) * world.width +
+                              x / WorldWrap::RegionSize];
+    s.cover = tile.cover;
+    s.coverDensity = tile.coverDensity();
+    s.soil = soil;
+    s.topsoil = top;
+    s.surfaceY = y;
+    s.generatorVersion = world.generatorVersion;
+    s.context = world.featureContext.get();
+    return sample(table, world, x, z, s, world.soilQualityAt(x, z));
+}
 }  // namespace grass

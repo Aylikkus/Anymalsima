@@ -1,0 +1,46 @@
+[
+    {
+        "api_version": 1,
+        "id": "core:hay",
+        "name": "item.hay.name",
+        "stack_size": 100,
+        "mass_kg": 0.15,
+        "carry_mode": "inventory",
+        "tags": [
+            "material"
+        ],
+        "model": {
+            "path": "models/items/firewood_stack.glb"
+        },
+        "placeable": {
+            "placement": "free",
+            "collision": "model",
+            "support": [
+                "floor"
+            ],
+            "unsupported": "drop"
+        }
+    },
+    {
+        "api_version": 1,
+        "id": "core:grass_seed",
+        "name": "item.grass_seed.name",
+        "stack_size": 100,
+        "mass_kg": 0.01,
+        "carry_mode": "inventory",
+        "tags": [
+            "material"
+        ],
+        "model": {
+            "path": "models/items/raw_berries.glb"
+        },
+        "placeable": {
+            "placement": "free",
+            "collision": "model",
+            "support": [
+                "floor"
+            ],
+            "unsupported": "drop"
+        }
+    }
+]

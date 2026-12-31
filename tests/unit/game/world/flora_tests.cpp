@@ -637,7 +637,7 @@ TEST(flora_life_cycle) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     const auto& species = assets.getStorage<Flora>();
-    const auto& tuft = species.get(std::string("flora.grass_tuft"));
+    const auto& tuft = species.get(std::string("flora.meadow_flower"));
     const auto& bush = species.get(std::string("flora.round_bush"));
     const auto& flower = species.get(std::string("flora.meadow_flower"));
     FloraLayer layer;
@@ -682,10 +682,11 @@ TEST(flora_life_cycle) {
     // Every shipped species leaves enough seedlings to sustain itself where
     // nothing crowds it, but not absurdly many (crowding holds the rest).
     for (const auto& f : species.items)
-        for (uint16_t seed : {1, 999, 40000}) {
-            const double r0 = flora_growth::replacementRatio(f, seed);
-            CHECK(r0 >= 1.5 && r0 <= 40);
-        }
+        if (!f.grass)
+            for (uint16_t seed : {1, 999, 40000}) {
+                const double r0 = flora_growth::replacementRatio(f, seed);
+                CHECK(r0 >= 1.5 && r0 <= 40);
+            }
 }
 
 TEST(flora_catchup_uses_direct_sky) {
@@ -1078,8 +1079,7 @@ TEST(flora_rare_species_persists) {
 TEST(dense_grass_sampling) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto& f = const_cast<Flora&>(assets.getStorage<Flora>().items.front());
-    f.grass.emplace();
+    const auto& f = assets.getStorage<Flora>().items.front();
     FloraSpeciesTable table(assets);
     CHECK(!table.find(f.id));
     for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {

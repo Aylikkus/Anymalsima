@@ -206,6 +206,7 @@
     "block": "assets/shaders/block",
     "color": "assets/shaders/color",
     "foliage": "assets/shaders/foliage",
+    "grass": "assets/shaders/grass",
     "item_icon": "assets/shaders/item_icon",
     "light_glare": "assets/shaders/light_glare",
     "light_shadow": "assets/shaders/light_shadow",
@@ -319,6 +320,7 @@
   ],
   "item_definitions": [
     "assets/data/items/furniture/ceiling_light.item.json",
+    "assets/data/items/resources/grass.item.json",
     "assets/data/items/small/book.item.json"
   ],
   "item_scripts": [

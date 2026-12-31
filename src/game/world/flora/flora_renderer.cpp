@@ -7,6 +7,7 @@
 #include "items/ground_cover.hpp"
 #include "world/flora/flora_generator.hpp"
 #include "world/flora/foliage_light.hpp"
+#include "world/flora/grass_mesh.hpp"
 #include "world/generation/ground_cover_climate.hpp"
 
 namespace {
@@ -77,7 +78,8 @@ void FloraRenderer::snowChanged(const ChunkCoord& coord) {
 
 void FloraRenderer::invalidate(const ChunkCoord& coord) {
     const auto layer = chunks.flora(coord);
-    if (!layer || layer->empty()) {
+    if ((!layer || layer->empty()) &&
+        (chunks.floraSpecies().grass().empty() || !chunks.isReady(coord))) {
         caches.erase(coord);
         withPlants.erase(coord);
         return;
@@ -92,8 +94,11 @@ const FloraRenderer::MeshEntry* FloraRenderer::mesh(uint32_t key, int& budget) {
     if (budget <= 0) return nullptr;
     --budget;
     auto& entry = meshes[key];
-    entry.cpu = builder.build(uint8_t(key >> 16), int((key >> 8) & 255),
-                              FloraStage(key & 255));
+    if (key & grass::MeshFlag)
+        entry.cpu = grass::mesh(assets, key);
+    else
+        entry.cpu = builder.build(uint8_t(key >> 16), int((key >> 8) & 255),
+                                  FloraStage(key & 255));
     if (entry.cpu.empty()) return nullptr;
     entry.gpu.initStatic(&renderer, entry.cpu.vertices.data(),
                          entry.cpu.vertices.size(), entry.cpu.indices.data(),
@@ -105,6 +110,7 @@ void FloraRenderer::rebuild(const ChunkCoord& coord, ChunkPlants& cache,
                             double today) {
     cache.plants.clear();
     cache.valid = true;
+    rebuildGrass(coord, cache);
     const auto layer = chunks.flora(coord);
     if (!layer || !assets.hasStorage<Flora>()) return;
     const auto& species = assets.getStorage<Flora>();
@@ -197,6 +203,67 @@ void FloraRenderer::rebuild(const ChunkCoord& coord, ChunkPlants& cache,
         plant.fade = data[11];
         cache.plants.push_back(plant);
     }
+}
+
+void FloraRenderer::rebuildGrass(const ChunkCoord& coord, ChunkPlants& cache) {
+    const auto& table = chunks.floraSpecies();
+    if (table.grass().empty() || world.regions.empty()) return;
+    auto* chunk = chunks.getChunk(coord);
+    if (!chunk) return;
+    for (int z = 0; z < Chunk::SIZE_Z; ++z)
+        for (int y = 0; y < Chunk::SIZE_Y; ++y)
+            for (int x = 0; x < Chunk::SIZE_X; ++x) {
+                const auto& tile = chunk->tiles[z][y][x];
+                if (!tile.coverDensity() || !tile.isSolid() ||
+                    chunk->hasCompoundAt(Chunk::cell(x, y, z)))
+                    continue;
+                int tx = coord.x * Chunk::SIZE_X + x,
+                    ty = coord.y * Chunk::SIZE_Y + y,
+                    tz = coord.z * Chunk::SIZE_Z + z;
+                auto* air = chunks.tileAt(tx, ty + 1, tz);
+                if ((air && !air->isAir()) ||
+                    (skyMap &&
+                     (skyMap->snowOpaqueTop(tx, tz) > ty ||
+                      skyMap->directSky(tx, ty + 1, tz).value_or(15) == 0)))
+                    continue;
+                auto patch = grass::at(table, world, tx, ty, tz, tile);
+                if (!patch.rule) continue;
+                const auto sky =
+                    foliage_light::sampleSky(chunks, skyMap, tx, ty + 1, tz);
+                int level = air ? air->lightLevel.artificial_light : 0;
+                float block = foliage_light::pack(
+                    level, level,
+                    level
+                        ? foliage_light::at(chunks, blockLight, tx, ty + 1, tz)
+                        : foliage_light::White);
+                auto [humidity, temp] = ground_cover_climate::at(world, tx, tz);
+                auto tint = assets.getStorage<GroundCover>()
+                                .get(tile.cover)
+                                .tint_gradient.at(humidity, temp);
+                auto shape = chunk->shapeAt(Chunk::cell(x, y, z));
+                Plant plant{};
+                plant.mesh = grass::MeshFlag |
+                             (uint32_t(patch.rule->site.id) << 16) |
+                             ((patch.seed % 8) << 8) | shape.code();
+                plant.x = tx + .5;
+                plant.y = ty;
+                plant.z = tz + .5;
+                plant.fade = 18;
+                float data[] = {1,
+                                patch.height,
+                                patch.coverage,
+                                float(patch.seed & 65535) / 65536,
+                                sky.diffuse,
+                                tint.r,
+                                tint.g,
+                                tint.b,
+                                0,
+                                sky.direct,
+                                block,
+                                plant.fade};
+                std::copy_n(data, 12, plant.data);
+                cache.plants.push_back(plant);
+            }
 }
 
 void FloraRenderer::render(RenderTarget& target, const Camera& camera,
@@ -334,28 +401,36 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     for (const auto& [key, plants] : groups) {
         const auto* entry = mesh(key, builds);
         if (!entry) continue;
-        const auto count = bgfx::getAvailInstanceDataBuffer(
-            uint32_t(plants.size()), InstanceStride);
+        const bool grassDraw = key & grass::MeshFlag;
+        const int stride = grassDraw ? 64 : InstanceStride;
+        const auto count =
+            bgfx::getAvailInstanceDataBuffer(uint32_t(plants.size()), stride);
         if (!count) break;
         auto& buffer = instances.emplace_back();
-        bgfx::allocInstanceDataBuffer(&buffer, count, InstanceStride);
+        bgfx::allocInstanceDataBuffer(&buffer, count, stride);
         for (uint32_t i = 0; i < count; ++i) {
             const auto& in = plants[i];
-            auto* v = reinterpret_cast<float*>(buffer.data +
-                                               size_t(i) * InstanceStride);
+            auto* v =
+                reinterpret_cast<float*>(buffer.data + size_t(i) * stride);
             v[0] = float(in.signX * in.plant->x + in.shiftX - ex);
             v[1] = float(in.plant->y - ey);
             v[2] = float(in.signZ * in.plant->z + in.shiftZ - ez);
             std::copy(in.plant->data, in.plant->data + 12, v + 3);
             // A rotated image turns instanced yaw (data[0] lands at v[3]).
+            if (grassDraw) {
+                if (in.rotate) v[3] = -1;
+                v[15] = 0;
+                continue;
+            }
             if (in.rotate) v[3] += 3.14159265358979323846f;
             v[15] = 0;
             v[16] = in.plant->diffuse;
             v[17] = v[18] = v[19] = 0;
         }
-        target.drawInstanced(entry->gpu.get(), &shader, std::vector(base), true,
-                             relativeTransform(camera, ex, ey, ez),
-                             DrawLayer::GAME, &buffer);
+        target.drawInstanced(
+            entry->gpu.get(), grassDraw ? &grassShader : &shader,
+            std::vector(base), true, relativeTransform(camera, ex, ey, ez),
+            DrawLayer::GAME, &buffer);
         drawn += count;
         ++calls;
     }

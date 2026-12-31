@@ -91,6 +91,8 @@ class FloraRenderer {
     }
     const MeshEntry* mesh(uint32_t key, int& budget);
     void rebuild(const ChunkCoord& coord, ChunkPlants& cache, double today);
+    void rebuildGrass(const ChunkCoord& coord, ChunkPlants& cache);
+    std::string grassShader = "grass";
     void invalidate(const ChunkCoord& coord);
 
     ChunkManager& chunks;

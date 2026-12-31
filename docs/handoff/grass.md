@@ -345,3 +345,9 @@ shader bending must never silently become permanent damage.
 2. Grass rules live outside the individual species candidates. The sampler
 uses canonical seeded column fields and accepts finalized cover density.
 The headless sampling case checks terraces, seams, water and saturation.
+
+3. Generator 94 switches the first species to dense grass. The dedicated
+mesh and vertex program share FloraRenderer's main-thread culling, light,
+upload budget and draw scheduling. A tile uses 64 transient bytes. Layouts
+are cached by shape and seed. Compound cells are skipped. The two inventory
+items temporarily reuse firewood and berry models. SPIR-V generation passed.

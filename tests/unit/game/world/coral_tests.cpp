@@ -79,7 +79,8 @@ TEST(coral_aquatic_site_rules) {
     sediment.topsoil = false;
     CHECK(floraSuits(table, *rule, sediment));
     const auto* grass = findFlora(assets, "flora.grass_tuft");
-    const auto* grassRule = table.find(grass->id);
+    CHECK(!table.find(grass->id));
+    const auto* grassRule = &table.grass().front().site;
     auto bare = sediment;
     bare.soil = 0;
     CHECK(!floraSuits(table, *grassRule, bare));
