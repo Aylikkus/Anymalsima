@@ -1,5 +1,7 @@
 # Repository Guidelines
 
+Do not make backward compatibility unless explicitly asked, game is currently in active development. It is acceptable if older worlds/saves won't load cause of current changes
+
 ## Project Structure & Module Organization
 
 This C++20 voxel-world application uses SDL3, bgfx, and Vulkan. `src/app/` contains the entry point; `src/engine/` provides core systems, generation utilities, animation, and serialization. Game states and voxel generation, meshing, streaming, and lighting live in `src/game/`, particularly `src/game/world/`. Rendering, platform integration, audio, localization, and UI have separate source directories and CMake targets.
