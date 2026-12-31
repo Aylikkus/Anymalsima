@@ -200,7 +200,10 @@ TEST(flora_generation_borders) {
                 }
         }
     CHECK(large.size() >= 2);
-    CHECK(small.size() > 1000);  // lush meadow: ~30 tufts per 100 m²
+    CHECK(!small.empty());
+    CHECK(!table.grass().empty());
+    for (const auto& rule : table.grass())
+        CHECK(!counts.contains(rule.site.id));
     // Large plants stand on level ground with nothing rising beside them,
     // so their canopy never grows into a terrace wall.
     const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
@@ -217,7 +220,7 @@ TEST(flora_generation_borders) {
                     EQUAL(y, b.volume.anchorY, "level footprint");
                 else
                     CHECK(y <= b.volume.anchorY);
-            }  // lush meadow: ~30 tufts per 100 m²
+            }
     // No two large plants overlap (with clearance), even across chunks.
     for (size_t i = 0; i < large.size(); ++i)
         for (size_t j = i + 1; j < large.size(); ++j)
@@ -227,7 +230,7 @@ TEST(flora_generation_borders) {
         for (const auto& b : large)
             CHECK(!(x >= b.volume.minX && x < b.volume.minX + b.volume.sizeX &&
                     z >= b.volume.minZ && z < b.volume.minZ + b.volume.sizeZ));
-    // Several species grow here (grass, ferns or flowers, bushes).
+    // Several species grow here (ferns, flowers, bushes).
     CHECK(counts.size() >= 3);
     // A different world seed gives different plants.
     const auto other = plantsOf(world, assets, table, 22, 22, {2, 2}, 100);
@@ -569,7 +572,7 @@ TEST(flora_meshes) {
     CHECK(!hasLayer(
         builder.build(id("flora.meadow_flower"), 0, FloraStage::Young),
         float(materials.get(std::string("foliage.meadow_petal")).id - 1)));
-    // Grass tufts have no parts while "flowering" (a stage they lack).
+    // Dense grass never enters the ordinary mesh builder.
     CHECK(builder.build(id("flora.grass_tuft"), 0, FloraStage::Flowering)
               .empty());
     CHECK(builder.build(0, 0, FloraStage::Mature).empty());
@@ -637,23 +640,22 @@ TEST(flora_life_cycle) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     const auto& species = assets.getStorage<Flora>();
-    const auto& tuft = species.get(std::string("flora.meadow_flower"));
     const auto& bush = species.get(std::string("flora.round_bush"));
     const auto& flower = species.get(std::string("flora.meadow_flower"));
     FloraLayer layer;
-    layer.instances.push_back({tuft.id, 0, 777, 40, 40, 3, 0, -5, 0});
+    layer.instances.push_back({flower.id, 0, 777, 40, 40, 3, 0, -5, 0});
     layer.instances.push_back({bush.id, 0, 4242, 80, 80, 3, 0, -10, 0});
-    layer.instances.push_back({tuft.id, 0, 123, 90, 90, 3, 0, 50, 0});
+    layer.instances.push_back({flower.id, 0, 123, 90, 90, 3, 0, 50, 0});
     // Before anyone dies nothing changes; a seed waits for its day.
     auto same = layer;
     CHECK(!advanceFlora(same, species, 1));
-    CHECK(!flora_growth::at(tuft, 123, 1 - 50).alive);
+    CHECK(!flora_growth::at(flower, 123, 1 - 50).alive);
     // Plants past their death age are gone: no rebirth in place.
     auto later = layer;
-    const double death = -5 + flora_growth::deathAge(tuft, 777);
+    const double death = -5 + flora_growth::deathAge(flower, 777);
     CHECK(advanceFlora(later, species, death + 1));
     for (const auto& p : later.instances) CHECK(p.seed != 777);
-    // The bush (born -10, living 400+ days) outlives the tuft.
+    // The bush (born -10, living 400+ days) outlives the flower.
     CHECK(std::any_of(later.instances.begin(), later.instances.end(),
                       [&](const auto& p) { return p.species == bush.id; }));
     auto empty = layer;

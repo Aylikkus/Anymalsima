@@ -243,3 +243,29 @@ a dry verdict, so concurrent surveys agree without being ordered.
 `SurfaceInputCache` therefore evicts a slice of its entries instead of clearing
 them, and a sampler keeps a whole patch's regions so the cover and
 material-map passes reuse them.
+
+### Dense meadow
+
+Build `lod_render_smoke` and `flora_benchmark` as described above. Run
+from the repository root with Vulkan available for the first two commands.
+
+```sh
+SMOKE_FREEZE_ANIM=1 build/tests/lod_render_smoke build/meadow 2000 meadow
+SMOKE_CUT=1 build/tests/lod_render_smoke build/cut 2000 meadow
+build/tests/flora_benchmark .02 400 4
+```
+
+The meadow route captures a standing view, an elevated view, then a
+retreat of 148 metres with a 46-metre rise. It uses seed 2024, height and
+feature seeds 1234 and 5678, 1280×720, 60° vertical FOV and a 768 m terrain
+view. Set `SMOKE_TERRAIN` to 0, 1 or 2. Use `SMOKE_GRASS=off`, `short` or
+`tall` for controls, or leave it unset for shipped weights. `SMOKE_PROBE=1`
+drops a Walk probe ahead of the first camera and removes it on departure.
+The cut strip spans seven columns for 49 metres. The log includes grass
+instance bytes, triangles and foliage CPU time. The headless benchmark
+cuts all eligible tiles in a generated square and reports encoded size.
+
+Use `SMOKE_GRASS_STREAM=1` to repeat light invalidations across all ready
+chunks after settling. Submitted grass bytes must hold steady during the
+stationary burst. The second view then moves 32 metres forward and back
+over 320 frames. A missing field or an incomplete route fails the run.

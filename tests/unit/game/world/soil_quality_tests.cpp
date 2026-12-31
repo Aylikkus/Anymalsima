@@ -114,7 +114,7 @@ TEST(soil_quality_growth_preserves_lifespan) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     const auto& species = assets.getStorage<Flora>();
-    const auto& grass = species.get(1);
+    const auto& grass = species.get(std::string("flora.reed"));
     const uint16_t seed = 777;
     const double mature = flora_growth::maturityAge(grass, seed);
     CHECK(mature > 0);
@@ -139,7 +139,7 @@ TEST(soil_quality_growth_preserves_lifespan) {
     // Death still follows the chronological lifespan.
     FloraLayer layer;
     FloraInstance plant{};
-    plant.species = 1;
+    plant.species = grass.id;
     plant.seed = seed;
     plant.birthDay = 0;
     layer.instances.push_back(plant);

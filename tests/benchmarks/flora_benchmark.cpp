@@ -22,7 +22,9 @@
 #include "world/consts.hpp"
 #include "world/editing/terrain_edits.hpp"
 #include "world/flora/flora_simulation.hpp"
+#include "world/flora/grass.hpp"
 #include "world/generation/location_generator.hpp"
+#include "world/save/terrain_edits_codec.hpp"
 #include "world/save/world_meta.hpp"
 #include "world/sky/sky_height_map.hpp"
 
@@ -59,6 +61,7 @@ int main(int argc, char** argv) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     World world = meadowWorld(side + 2, side + 2);
+    world.generatorVersion = WorldMeta::GeneratorVersion;
     LocationGenerator generator;
     ThreadPool pool{4};
     ChunkMesher mesher{assets};
@@ -113,7 +116,34 @@ int main(int argc, char** argv) {
     std::printf("ready_chunks=%zu flora_layers=%zu plants=%zu anyLarge=%d\n",
                 ready, roots, plants, int(chunks.floraSpecies().anyLarge()));
 
+    size_t patches = 0;
+    const auto start = std::chrono::steady_clock::now();
+    chunks.forEachReady([&](const ChunkCoord& c, Chunk& chunk) {
+        for (int x = 0; x < 16; x++)
+            for (int z = 0; z < 16; z++)
+                for (int y = 0; y < 16; y++) {
+                    const auto& tile = chunk.tiles[z][y][x];
+                    if (!tile.coverDensity()) continue;
+                    TilePos p{int(c.x) * 16 + x, int(c.y) * 16 + y,
+                              int(c.z) * 16 + z};
+                    auto patch = grass::at(chunks.floraSpecies(), world, p.x,
+                                           p.y, p.z, tile);
+                    if (!patch.rule) continue;
+                    ++patches;
+                    skyEdits.setGrass(
+                        p, grass::Event{grass::State::Cut, patch.rule->site.id,
+                                        tile.block_id, tile.cover,
+                                        tile.coverDensity(), 100});
+                }
+    });
+    auto bytes = terrain_edits_codec::encode(*skyEdits.snapshot());
+    std::printf("grass_patches=%zu save_bytes=%zu cut_and_encode_ms=%.2f\n",
+                patches, bytes.size(),
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start)
+                    .count());
     FloraSimulation simulation(chunks, assets, world, skyMap);
+    simulation.setGrassEdits(&skyEdits);
     double today = 100;
     // Warm up: resolve every layer once.
     for (int i = 0; i < 64; ++i) {

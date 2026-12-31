@@ -33,6 +33,7 @@
 #include "world/chunk/location_manager.hpp"
 #include "world/editing/terrain_edit_tracker.hpp"
 #include "world/flora/flora_renderer.hpp"
+#include "world/grounded_probe.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/light_renderer.hpp"
@@ -314,6 +315,7 @@ int main(int argc, char** argv) {
     const char* savedScene = std::getenv("SMOKE_SAVE");
     const bool savedWalk = savedScene && (scenario == "saved_walk" ||
                                           scenario == "saved_walk_full");
+    const bool meadow = scenario == "meadow";
     const bool walking = scenario == "handover_walk";
     // Edit terrain near the camera, then look back at it from 400 tiles away
     // after its regions unloaded: the pit and structure must remain in LOD.
@@ -340,12 +342,12 @@ int main(int argc, char** argv) {
     const bool natural = scenario == "natural";
     // Allow forest captures (including handover) to exercise sky shading
     // independently of the lamp and shadow phases of the lights scenario.
-    const bool forestLighting =
-        cliff || savedScene || lights || weather || std::getenv("SMOKE_FOREST");
+    const bool forestLighting = meadow || cliff || savedScene || lights ||
+                                weather || std::getenv("SMOKE_FOREST");
     const bool occlusion = forestLighting && !std::getenv("SMOKE_NO_OCCLUSION");
     const bool handover = (molten && !moltenFar) || scenario == "handover" ||
                           walking || structure || seams || wrapScene ||
-                          lights || diffuse || cliff || riverScene ||
+                          lights || diffuse || cliff || riverScene || meadow ||
                           savedScene || shapes || natural || weather;
     const bool useVolumes = forestLighting || molten || riverScene || shapes ||
                             natural || weather || diffuse;
@@ -436,6 +438,25 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        if (meadow) {
+            world.generatorVersion = WorldMeta::GeneratorVersion;
+            world.genSettings.seed = 2024;
+            for (auto& r : world.regions) {
+                r.land_height_m = SEA_LEVEL_Y + 32;
+                r.land = LandType::PLAINS;
+                r.humidity = .65f;
+                r.features = TerrainOp::None;
+            }
+            if (const char* mode = std::getenv("SMOKE_GRASS")) {
+                auto& f = const_cast<Flora&>(
+                    assets.getStorage<Flora>().items.front());
+                if (std::string_view(mode) == "off")
+                    f.placement.ground_cover_forbidden =
+                        f.placement.ground_cover_required;
+                if (std::string_view(mode) == "short") f.grass->tallWeight = 0;
+                if (std::string_view(mode) == "tall") f.grass->tallWeight = 1;
+            }
+        }
         LodCaptureRenderer renderer;
         LocationGenerator generator;
         ThreadPool pool(4);
@@ -517,6 +538,7 @@ int main(int argc, char** argv) {
         LightRenderer lightRenderer(renderer, lightQuality);
         // Plants, in the lights scenario (the only one binding light
         // volumes, like the game).
+        std::optional<GroundedProbe> grassProbe;
         FloraRenderer flora(chunks, assets, world, renderer);
         // SMOKE_TERRAIN=0..2: distant terrain preset (Low by default).
         const int terrainQuality =
@@ -525,6 +547,9 @@ int main(int argc, char** argv) {
                            : 0,
                        0, TerrainLod::QualityCount - 1);
         auto terrainSettings = TerrainLod::Qualities[terrainQuality];
+        flora.setGrassQuality(terrainQuality);
+        flora.setGrassEdits(&edits);
+        if (meadow) terrainSettings.viewDistance = 768;
         if (molten) terrainSettings.viewDistance = 1024;
         if (weatherDistance && !flight)
             terrainSettings.viewDistance =
@@ -629,6 +654,38 @@ int main(int argc, char** argv) {
                 camera = {{6144, 700, 6144}, .7f, -.55f, 40};
         }
         SurfaceSampler surface(world, assets);
+        if (meadow) {
+            skyState = skyAtTime(0, world.genSettings.seed, world.shape);
+            skyState.localSun = skyAtTime(.5).sun;
+            lightRenderer.setSky(skyState);
+            int x = 6144, z = 6144;
+            for (; x < 6656; ++x)
+                if (surface.cover(x, z).density > 210) break;
+            if (x == 6656) {
+                std::cerr << "No dense meadow found\n";
+                return 1;
+            }
+            camera = {
+                {double(x) + .5, surface.height(x, z) + 2.6, double(z) + .5},
+                0,
+                -.22f,
+                0};
+            camera.sky = skyState;
+            std::cout << "GPU " << bgfx::getCaps()->vendorId << " "
+                      << bgfx::getCaps()->deviceId << "\n";
+            std::cout << "meadow x=" << x << " z=" << z << '\n';
+            if (std::getenv("SMOKE_CUT"))
+                for (int dx = -3; dx <= 3; dx++)
+                    for (int dz = -24; dz <= 24; dz++) {
+                        auto c = surface.column(x + dx, z + dz);
+                        if (!c.soil.coverDensity || !c.soil.count) continue;
+                        edits.setGrass(
+                            {x + dx, c.surfaceY, z + dz},
+                            grass::Event{grass::State::Cut, 1,
+                                         c.soil.layers[0].block_id,
+                                         c.soil.cover, c.soil.coverDensity, 0});
+                    }
+        }
         constexpr double distanceDate = 1. / 3.;
         const weather_presentation::Fixture distanceFixture{0, 48};
         std::unique_ptr<WeatherRenderer> distantWeather;
@@ -713,10 +770,12 @@ int main(int argc, char** argv) {
                 {float(surface.width() - 24), 0, 6144}, bx::kPiHalf, -.3f, 40};
         if (wrapZ)
             camera = {{6144, 0, double(surface.depth() - 24)}, 0, -.3f, 40};
-        camera.position.y = std::max(
-            camera.position.y, double(surface.height(int(camera.position.x),
-                                                     int(camera.position.z)) +
-                                      20));
+        if (!meadow)
+            camera.position.y =
+                std::max(camera.position.y,
+                         double(surface.height(int(camera.position.x),
+                                               int(camera.position.z)) +
+                                20));
         if (molten) {
             const auto pool = surface.moltenAt(summit, summit);
             if (!pool.top) return 1;
@@ -995,7 +1054,8 @@ int main(int argc, char** argv) {
             // structure voxels at distance.
             TerrainLodManager lod(
                 world, assets, pool, terrainSettings,
-                structure || std::getenv("SMOKE_FOREST") ? &edits : nullptr);
+                meadow || structure || std::getenv("SMOKE_FOREST") ? &edits
+                                                                   : nullptr);
             trees.setVoxelLandmarks(lod.drawsStructureVoxels());
             // As the handover pass below draws chunks.
             trees.setChunkDrawn([&](const ChunkCoord& c) {
@@ -1055,6 +1115,11 @@ int main(int argc, char** argv) {
             size_t maxResident = 0, maxUpload = 0;
             double maxFrame = 0;
             int frame = 0, settled = 0, phase = 0;
+            const bool streamGrass =
+                meadow && std::getenv("SMOKE_GRASS_STREAM");
+            size_t steadyGrass = 0;
+            int walkFrames = 0;
+            const auto meadowStart = camera.position;
             int riverFlight = 0;
             size_t peakBacklog = 0;
             bool firstPatch = false;
@@ -1097,6 +1162,16 @@ int main(int argc, char** argv) {
                        sunUpdateMs = 0, blockUpdateMs = 0, uploadMs = 0,
                        volumesMs = 0;
                 auto mark = SmokeClock::now();
+                if (streamGrass && phase == 1 && walkFrames < 320) {
+                    ++walkFrames;
+                    camera.position.z =
+                        meadowStart.z +
+                        .2 * std::min(walkFrames, 320 - walkFrames);
+                    camera.position.y = surface.height(int(camera.position.x),
+                                                       int(camera.position.z)) +
+                                        2.6;
+                    settled = 0;
+                }
                 if (weatherDistance && phase == 1)
                     placeWeatherCamera(44.f - distanceFrames.size(),
                                        104.f - 1.43f * distanceFrames.size());
@@ -1550,9 +1625,37 @@ int main(int argc, char** argv) {
                     bx::mtxProj(worldProj, 60.f, 1280.f / 720, 1.f, 4608.f,
                                 bgfx::getCaps()->homogeneousDepth);
                     bx::mtxMul(viewProj, worldView, worldProj);
+                    if (meadow && std::getenv("SMOKE_PROBE")) {
+                        if (phase == 0 && settled == 3) {
+                            auto pos = camera.position;
+                            pos.z += 2.25;
+                            grassProbe = GroundedProbe::spawn(chunks, pos);
+                            if (!grassProbe) result = 1;
+                        }
+                        if (phase == 1) grassProbe.reset();
+                    }
+                    // Stress the same invalidation path as chunk lighting
+                    // waves while the view is fixed, then cross two boundaries.
+                    if (streamGrass && ((phase == 0 && settled > 6) ||
+                                        (phase == 1 && walkFrames < 320)))
+                        chunks.forEachReady(
+                            [&](const ChunkCoord& c, const Chunk&) {
+                                chunks.lightChanged.emit(c);
+                            });
                     flora.render(target, camera,
                                  Frustum::fromViewProj(viewProj), lightRenderer,
-                                 windTime, 0, water);
+                                 windTime, 0, water,
+                                 grassProbe ? &*grassProbe : nullptr);
+                    if (streamGrass && phase == 0 && settled == 6)
+                        steadyGrass = flora.grassBytes();
+                    if (streamGrass && ((phase == 0 && settled > 6 &&
+                                         flora.grassBytes() < steadyGrass) ||
+                                        (phase == 1 && !flora.grassBytes()))) {
+                        std::cerr << "Grass lost during refresh at frame "
+                                  << frame << " bytes=" << flora.grassBytes()
+                                  << " baseline=" << steadyGrass << '\n';
+                        result = 1;
+                    }
                     floraMaxMs = std::max(floraMaxMs, flora.cpuMilliseconds());
                     mark = SmokeClock::now();
                     trees.render(target, camera,
@@ -1782,10 +1885,10 @@ int main(int argc, char** argv) {
                     while (rendered < readyFrame) rendered = bgfx::frame();
                     std::ofstream image(
                         output +
-                            (travel || structure || seams || wrapScene ||
-                                     lights || diffuse || cliff || molten ||
-                                     riverScene || shapeLighting || weather ||
-                                     weatherDistance
+                            (meadow || travel || structure || seams ||
+                                     wrapScene || lights || diffuse || cliff ||
+                                     molten || riverScene || shapeLighting ||
+                                     weather || weatherDistance
                                  ? "_" + std::to_string(phase)
                                  : "") +
                             (beforeMotion ? "_before"
@@ -1979,6 +2082,8 @@ int main(int argc, char** argv) {
                         << (skyMap.skyOcclusion()
                                 ? skyMap.skyOcclusion()->occluded()
                                 : 0)
+                        << " grass_bytes=" << flora.grassBytes()
+                        << " grass_triangles=" << flora.grassTriangles()
                         << " plants=" << flora.drawnPlants()
                         << " plant_draws=" << flora.drawCalls()
                         << " plant_meshes=" << flora.meshCount()
@@ -3022,6 +3127,18 @@ int main(int argc, char** argv) {
                 if (savedWalk && frame >= WalkEnd && settled >= 60 &&
                     finishedSpacing == 1)
                     break;
+                if (meadow && settled >= 10) {
+                    if (phase == 2) break;
+                    ++phase;
+                    settled = 0;
+                    camera.pitch = phase == 1 ? -.95f : -.3f;
+                    camera.distance = phase == 1 ? 16 : 0;
+                    if (phase == 2) {
+                        camera.position.z -= 148;
+                        camera.position.y += 46;
+                    }
+                    continue;
+                }
                 if (settled >= 10 && !weatherDistance) {
                     if (savedScene || weather) continue;
                     if (!travel || phase >= 2) break;
@@ -3087,6 +3204,10 @@ int main(int argc, char** argv) {
             }
             if (weather && (!weatherMeasured ||
                             (weatherWalk && (phase != 2 || settled < 10))))
+                result = 1;
+            if (meadow &&
+                (phase != 2 || settled < 10 ||
+                 (streamGrass && (!steadyGrass || walkFrames != 320))))
                 result = 1;
             if (flight && settled < 10) result = 1;
             if (weatherDistance && !flight &&
