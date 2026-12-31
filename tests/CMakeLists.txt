@@ -1469,11 +1469,11 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_junction_refills_a_cut_after_spring_closes
              hydrology_junction_refills_plateau_branch
              hydrology_junction_backwater_tapers_into_deep_bed
-             hydrology_editor_dam_backs_up_river
+             hydrology_editor_dam_stops_and_restores_river
              hydrology_editor_staggered_dam_seals_deep_channel
              hydrology_editor_dam_across_diagonal_reach
-             hydrology_dam_transit_balances_with_a_tributary
-             hydrology_headwater_dam_responds_to_crest_and_floor_edits
+             hydrology_dam_bulk_advance_matches_steps
+             hydrology_headwater_dam_responds_to_floor_and_spring_edits
              hydrology_bed_fast_seam_edit_stays_dry_on_reload
              hydrology_editor_reopens_saved_cut
              hydrology_time_speed_consumes_the_same_water_steps
@@ -1489,7 +1489,6 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_surface_runoff_reaches_the_sill
              hydrology_editor_certifies_dry_downspout
              hydrology_river_fractional_top_matches_detail
-             hydrology_dam_pool_spills_at_crest
              hydrology_portal_drains_pocket_and_refills
              hydrology_outlet_keys_to_rock_site
              hydrology_runtime_state_round_trips

@@ -11,7 +11,8 @@ queryable in territory that has never been loaded.
 
 Steps 1–3 establish generation and the visual handoff. The first interactive
 river release also includes the scoped work in steps 4–5 so players can dam
-a river, see water pool and spill, or expose a spring and create a new river.
+a river, watch the reach below it recede, remove the dam and see it recover,
+or expose a spring and create a new river.
 
 ## What the game already does
 
@@ -383,7 +384,7 @@ animation down the face and into the downstream channel. Foam and spray
 can be added near the landing after the silhouette and handoff work.
 
 During play, water can fall over an existing ledge, a player-dug drop, or
-a dam crest. Use the same rendering path for those falls. Feed the landing
+a player-built wall. Use the same rendering path for those falls. Feed the landing
 through the existing flow or reach transfer so water crosses the drop
 once and keeps moving downstream. Generated cliff shaping is a
 world-creation rule. A runtime waterfall follows the existing terrain.
@@ -525,10 +526,10 @@ cavern or isolated pocket debits the reservoir and credits the receiving
 local cells in the same operation. Treat explicit weather input, disposal,
 or evaporation as recorded sources and sinks.
 
-Credit river deliveries to their receiving bodies. Track water held
-upstream or rerouted by a dam, and credit it only when it reaches a sink.
-Closing an inlet lowers the receiving body's level when its losses exceed
-the remaining inflow. Model a simple background loss in the basin budget
+Credit river deliveries to their receiving bodies. A dam stops delivery
+below its wall; the reach above stays at its natural generated level and
+does not rise or pool. Closing an inlet lowers the receiving body's level
+when its losses exceed the remaining inflow. Model a simple background loss in the basin budget
 so this can happen before weather exists. Use the storage curve to make
 the same missing inflow matter sooner in a lake or small inland sea than
 in an open ocean. If the overflow reaches the original basin again, its
@@ -588,8 +589,8 @@ surplus to its generated outlet. Background losses match normal delivery
 at terminal bodies and use half of normal delivery at lakes with an outlet.
 Gameplay can report a reduced delivery rate or supply a confirmed alternate
 outlet. Withheld water stays on the reach until it has an open outlet.
-Step 5 supplies detection of edited channels, dam crests, and runtime
-spill geometry.
+Step 5 supplies detection of edited channels, dam walls and the downstream
+recession and recovery front.
 
 The versioned `RSVR` section in `water.dat` is the authoritative record of
 body storage, the budget step, reach holds, and local credits. The atomic
@@ -679,24 +680,21 @@ upstream, so an irregular wall does not leave water on the wrong side of
 a straight cut. A survey can use saved wall blocks in unloaded slabs. The
 saved certificate stays active when the wall unloads.
 
-Closing a dam starts a recession at the wall. Each downstream column
-retains its water until the front arrives, then loses depth over six in-game
-hours while the upstream pool fills. Downstream excavations draw from
-delivery that passes the dam. At a lake outlet, water cut off from the
-parent lake becomes finite local water. A second survey of the same wall
-keeps the existing parcels and drawdown clock.
+Closing a dam stops the river at the wall. The upstream water keeps its
+natural generated level; it does not rise, fill a pool or spill over the
+wall. The reach below the wall dries out from the wall downstream over
+up to three quarters of a game day, using the same recession front as a
+blocked spring: each downstream column retains its water until the front
+arrives, then loses depth over six in-game hours. Delivery to lakes, seas
+and confluences below the wall stops with it. Tributaries joining below
+the wall keep supplying their downstream section. At a lake outlet, water
+cut off from the parent lake becomes finite local water. A second survey
+of the same wall keeps the existing drawdown clock. A gap through a
+partial wall still passes its share of flow.
 
-The spill survey compares connected paths through the channel and across
-the adjacent banks within 40 tiles of the wall. Connected bank depressions
-store water as it rises, and only a shallow sheet passes over the crest.
-The lowest saddle controls
-the upstream pool level. At equal heights the shorter path wins. Once the
-pool fills, overflow appears along that path and delivery resumes below
-the wall. Changes to the bank, floor or crest trigger another survey.
-Opening the wall releases stored head over time. At a river inlet, a wall
-built on the lake side of the mouth can also intercept delivery. A gap
-through the submerged wall still lets water into the lake. Other
-tributaries continue delivering water while the dam fills.
+Removing the dam starts a recovery front at the wall. The reach gradually
+reappears downstream and delivery ramps back up as if a spring reopened.
+Changes to the wall, floor or nearby spring trigger another survey.
 
 Plugging a generated spring cuts its graph input; it does not remove
 the water already in the channel. The river recedes from the spring
@@ -752,10 +750,10 @@ The first proxy shows only certified ocean: deep connected regions or
 ready shoreline masks. Low ground in a pending coastal survey stays dry
 until connectivity is known.
 
-`RSVR` v15 records a dam's connected submerged opening, its delivery
-remainder and the timed water inventory below the wall. Lake outlets use
-the shore sill and the current lake store. Local water trapped in surveyed
-downstream hollows uses the existing cell ledger. See [step 4 of the liquid
+`RSVR` v16 records a dam's connected submerged opening, upstream mask,
+closure time and reopening time for the downstream recession and recovery.
+Lake outlets use the shore sill and the current lake store; isolated lake
+cells use the existing local cell ledger. See [step 4 of the liquid
 revision](liquid-revision.md#4-put-rivers-dams-and-lake-outlets-on-the-same-delivery-rules).
 
 `RSVR` v14 records each certified channel mouth's measured opening and its
@@ -785,16 +783,14 @@ explicit spill routes.
 `Reservoirs::reconcile` runs each fixed step before `flow`: open outlets
 credit their exposed face cell, and portals exchange volume between a local
 cell and its body in both directions, debiting and crediting the same
-ledger. `definePool` registers a runtime standing body (a dammed reach's
-upstream pool or an enclosed pocket) with a certified footprint and an
-empty store; `ReservoirSnapshot::project` covers exactly the footprint's
-columns with the pool's level, so chunks and LOD meshes see the pool grow
-without a hydrology survey. `setSpillRoute` models a dam crest: the reach's
-held delivery fills the upstream pool up to the crest height and the
-surplus crosses into the receiver at a bounded rate. Headless fixtures
-cover a bank breach forming a lake beyond loaded chunks, conservation
-against the original receiving body, spring sealing and reopening, dams
-across unload and reload, and bulk versus one-second delivery. Edited
+ledger. `definePool` registers a runtime standing body (a breached basin or
+an enclosed pocket) with a certified footprint and an empty store;
+`ReservoirSnapshot::project` covers exactly the footprint's columns with the
+pool's level, so chunks and LOD meshes see the pool grow without a hydrology
+survey. Headless fixtures cover a bank breach forming a lake beyond loaded
+chunks, conservation against the original receiving body, spring sealing and
+reopening, dams and their recession/recovery across unload and reload, and
+bulk versus one-second delivery. Edited
 connectivity beyond confirmed portals
 (bounded 3D searches, split and merge deferral, saved portal summaries) and
 the full spring-to-sea fixture remain to be implemented before this step
@@ -832,12 +828,12 @@ Promote a continuing surface route to a runtime reach so it renders beyond
 the active chunks through the same LOD path as generated rivers.
 
 For the first interactive release, support a dam across a reach in a
-bounded area where the downstream and spill routes can be verified.
-Blocking the reach reduces or stops downstream delivery. Incoming water
-fills the upstream pool and spills through the lowest reachable outlet
-once it reaches that height, including over the dam if its crest is the
-lowest outlet. The spill can feed the old reach or another sink. Publish
-the pool and the changed downstream footprint through the shared sampler.
+bounded area where the blocking wall can be verified. Stopping the reach
+stops downstream delivery. The upstream water stays at its natural level;
+it does not rise or spill over the wall. The reach below the wall recedes
+gradually like a blocked spring and recovers gradually when the wall is
+removed. Publish the changed downstream footprint through the shared
+sampler.
 
 For dams and canals, update connectivity only around modified passages.
 Combine a bounded 3D search with certified connections to the coarse
@@ -857,16 +853,15 @@ reconnection at a sill, and an unknown outlet in an unloaded neighbor.
 Schedule load, unload and reload around a transfer. Check volume, cell
 ownership, and stable mesh handoff after the change.
 
-Add a spring-to-sea CTest fixture with an upstream pool and a known spill
-height. Expose aquifer rock and verify that the new downstream reach
-follows the existing bed without changing terrain heights. Then dam it
-and verify that downstream delivery stops while the pool fills.
-Check that overflow resumes or redirects delivery at the expected height,
-and that overflow falling over the dam reaches the landing without
-duplicating water. Check that closing the spring or reloading cannot
-duplicate the source. Apply the same interrupted inflow and ongoing losses
-to a small basin and an ocean
-fixture. Assert the expected level change for each storage curve and
+Add a spring-to-sea CTest fixture. Expose aquifer rock and verify that the
+new downstream reach follows the existing bed without changing terrain
+heights. Then dam it and verify that downstream delivery stops and the bed
+recedes gradually while the upstream water stays at its natural level,
+without a pool or crest overflow. Remove the dam and verify that the river
+gradually reappears and delivery returns without duplicating water. Check
+that closing the spring or reloading cannot duplicate the source. Apply
+the same interrupted inflow and ongoing losses to a small basin and an
+ocean fixture. Assert the expected level change for each storage curve and
 verify the updated footprints in detailed and distant meshes.
 
 ## 6. Publish flood reach for weather and unloaded inhabitants
@@ -911,7 +906,7 @@ detail cannot both apply a transfer. A full body keeps the surplus in
 overflow is booked as `Disposal`. `addMeltwater` and `addRain` convert bulk
 snow and liquid centimetres through an exact remainder
 (`InputRemainderDenominator = 5,000,000`). The cursors and remainder live in
-`RSVR` v15 beside freeze/thaw phase state and per-column surface ice. Surface
+`RSVR` v16 beside freeze/thaw phase state and per-column surface ice. Surface
 ice is projected from the waterline into the shared environment map and is
 not written into chunks. Rain is routed only where an exposure ray already
 hits liquid. Bare ground runoff, flood envelopes and unloaded inhabitants

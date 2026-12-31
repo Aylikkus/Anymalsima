@@ -11,7 +11,7 @@ The [water handoff](water.md) records the existing implementation and historical
 | Sea or ocean | Holds a fixed level. A narrow cut fills a connected cellar gradually up to sea level. Plugging the cut leaves a finite flooded cellar. Geographic identity determines which bodies are seas. |
 | Inland lake | Has finite storage regardless of size. A shallow notch drains only the layer above its sill. A deeper cut releases more. A river, spring, rain or melt can replace water through an identifiable input. Remove the automatic groundwater top-up from isolated lakes. |
 | Marsh or dug pond | Each hollow keeps what it receives. An adjoining hollow receives overflow once the first reaches the connecting saddle. A player can divert a stream into a pond, plug the inlet and keep the pond. |
-| River | Upstream sources supply a rate. Branches divide that rate according to their open capacity. A complete dam stops new delivery below it. Existing water drains downhill, leaving pools in hollows. Tributaries keep supplying their own downstream sections. |
+| River | Upstream sources supply a rate. Branches divide that rate according to their open capacity. A complete dam stops the river at the wall without raising the upstream level. The reach below it dries gradually like a blocked spring, and gradually recovers when the dam is removed. Tributaries keep supplying their own downstream sections. |
 | Ice | Seasonal ice caps mobile water. A hole in the lid exposes water beneath it. A cut in ice frozen to the bed exposes solid ice and admits no water until it connects to mobile liquid. |
 | Volcano | A crater holds finite lava. A high breach releases a short flow, a low breach releases more. Thin abandoned flows cool to rock before deep pools. Cooled rock occupies space and can redirect the next flow. The underworld floor remains a separate permanent feature. |
 
@@ -27,7 +27,7 @@ World format 4 establishes the boundary. The [baseline handoff](liquid-baseline.
 
 ### 2. Ship one complete vertical slice: sea, lake, trench, pond
 
-Start in [Reservoirs](../../src/game/world/hydrology/reservoirs.hpp), [cell geometry](../../src/game/world/hydrology/fluid_cell.cpp) and [ChunkManager](../../src/game/world/chunk/chunk_manager.cpp). Reuse the existing storage curves and partial-block face openings. Give each amount of liquid one owner: a finite body, a river section holding water in transit, or a local cell. Sea level is a boundary condition. A rendered sheet or generated wet tile is a projection and contributes no additional volume.
+Start in [Reservoirs](../../src/game/world/hydrology/reservoirs.hpp), [cell geometry](../../src/game/world/hydrology/fluid_cell.cpp) and [ChunkManager](../../src/game/world/chunk/chunk_manager.cpp). Reuse the existing storage curves and partial-block face openings. Give each amount of liquid one owner: a finite body, a river section holding pending delivery, or a local cell. Sea level is a boundary condition. A rendered sheet or generated wet tile is a projection and contributes no additional volume.
 
 Make a terrain edit identify the affected opening and submit its final geometry. Use the lower of available supply and accepted downstream capacity, subject to opening size and the difference in water levels. Debit and credit the same accepted amount together. Stop at equal levels, a dry inlet or a plugged opening. Process competing outlets against the same available supply. Keep residual fractions across steps. A short submerged culvert must fill a lower cellar and stop at the source level, including across a chunk boundary.
 
@@ -80,27 +80,26 @@ machine.
 
 ### 4. Put rivers, dams and lake outlets on the same delivery rules
 
-Keep generated channel geometry and reach connectivity in [generated rivers](../../src/game/world/hydrology/generated_rivers.cpp). Use mean stage and bed geometry for intake decisions. Surface ripples belong to rendering. Resolve a partial obstruction against the remaining connected openings across the channel. A complete obstruction stores arriving water upstream. Track downstream water in transit so drying progresses along the bed and leaves trapped pools.
+Keep generated channel geometry and reach connectivity in [generated rivers](../../src/game/world/hydrology/generated_rivers.cpp). Use mean stage and bed geometry for intake decisions. Surface ripples belong to rendering. Resolve a partial obstruction against the remaining connected openings across the channel. A complete obstruction stops the river at the wall; upstream water stays at its natural level and does not rise or pool. The reach below dries gradually from the wall, like a blocked spring, and recovers gradually when the wall is removed.
 
-Fill upstream to the lowest verified escape. An open bypass takes its capacity first. Excess inflow raises the impoundment until it overtops. Removing the dam releases the stored head through the breach, then discharge returns to normal supply. River inflow enters lake storage at the current shoreline. A lake outlet takes only available water above its sill. After an upstream dam closes, the lake can continue feeding the outlet until it reaches that sill.
+River inflow enters lake storage at the current shoreline. A lake outlet takes only available water above its sill. After an upstream dam closes, the lake can continue feeding the outlet until it reaches that sill.
 
-**Exit scene.** Build a partial and then a complete dam upstream of a tributary. Observe the gap flowing, the old bed draining and the tributary remaining live. Try a narrow bypass, overtopping, then a wider diversion and dam removal. At a river-fed lake, close the inlet and time the outlet recession. Repeat across a wrapped seam and after unloading the dam. Check cumulative delivery at each junction against upstream supply plus released storage.
+**Exit scene.** Build a partial and then a complete dam upstream of a tributary. Observe the gap flowing, the old bed draining without the upstream level rising and the tributary remaining live. Remove the dam and watch the river gradually reappear. At a river-fed lake, close the inlet and time the outlet recession. Repeat across a wrapped seam and after unloading the dam. Check delivery at each junction against upstream supply and the downstream recovery front.
 
 **Implementation.** Dam surveys follow the connected wet faces at the mean
-river stage. A submerged gap passes a share of normal discharge before
-water accumulates upstream. Closing the last gap stops that delivery until
-the pool reaches a verified escape. The upstream store survives unloading
-and releases into the river when the obstruction is removed. Water already
-below the wall travels to the receiver through a saved transit store.
-Below-wall tributaries join without feeding the upstream pool. The closure
-survey converts water below verified downstream escape heights in its local
-window to ordinary local cells. Lake outlets draw from finite lake storage
-above the generated shore sill, so a blocked inlet can leave a live outlet
-and a lower lake. `RSVR` v15 saves submerged opening capacity, its fractional
-delivery remainder and the transit store.
+river stage and record the upstream side of the wall. A submerged gap passes
+a share of normal discharge. Closing the last gap stops upstream delivery
+below the wall; the river stage keeps the upstream columns at their natural
+level and recedes below the wall over the same travel and ramp as a sealed
+spring. Tributaries below the wall still deliver to their downstream
+section. Removing the wall starts a recovery front from that wall and never
+releases stored head. At a lake outlet, water cut off from the parent lake
+becomes finite local water. Lake outlets draw from finite lake storage above
+the generated shore sill, so a blocked inlet can leave a live outlet and a
+lower lake. `RSVR` v16 saves the upstream mask, submerged opening capacity,
+closure time and reopening time.
 
-The travel time uses wrapped distance along the reach endpoints. Storage
-below the sill is resolved in the surveyed area around the wall. The exit
+The travel time uses wrapped distance along the reach endpoints. The exit
 scene still needs an in-game capture on the reference machine.
 
 

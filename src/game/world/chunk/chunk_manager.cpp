@@ -20,7 +20,7 @@
 #include "world/save/world_meta.hpp"
 
 namespace {
-constexpr int DamSpillRadius = 40;
+constexpr int DamEditRadius = 40;
 
 int64_t floorDivI(int64_t value, int64_t period) {
     int64_t quotient = value / period;
@@ -4031,7 +4031,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                 break;
             }
             // An open shaft under this bank cut needs a local falling inlet.
-            // Its lip is not a floor for a projected impoundment.
+            // Its lip is not a floor for a projected dam pool.
             const TilePos below{p.x, p.y - 1, p.z};
             if (waterAccess(below) == Reservoirs::CellAccess::Open &&
                 waterOpeningAt(p, below))
@@ -4057,11 +4057,11 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
     for (const auto& [reach, wall] : water.damSites()) {
         const bool direct = std::any_of(
             waterDirectEdits.begin(), waterDirectEdits.end(),
-            [&](TilePos p) { return nearby(p, wall, DamSpillRadius); });
+            [&](TilePos p) { return nearby(p, wall, DamEditRadius); });
         if (std::none_of(waterTopologyEdits.begin(), waterTopologyEdits.end(),
                          [&](TilePos p) {
                              return !springMouthEdits.contains(p) &&
-                                    nearby(p, wall, DamSpillRadius);
+                                    nearby(p, wall, DamEditRadius);
                          }))
             continue;
         const auto active = water.riverControlAt(reach);
@@ -4433,172 +4433,23 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
                 fraction = std::min(fraction, connected[i] / nominal[i]);
         if (fraction >= .999f) return {};
         opening = uint8_t(std::clamp(int(std::lround(255 * fraction)), 1, 254));
-        // Keep the approach on the upstream side for the impoundment.
+        // Keep the approach on the upstream side of the wall.
         std::erase_if(pending, [&](TilePos q) { return along(q) >= 0; });
     }
 
-    // Search column saddles across the banks as well as the channel. The
-    // upstream flood already checked submerged openings through the wall.
-    using Column = std::pair<int, int>;
-    using Cost = std::pair<int, int>;  // highest floor crossed, path length
-    using Step = std::pair<Cost, Column>;
-    std::priority_queue<Step, std::vector<Step>, std::greater<>> spill;
-    std::map<Column, Cost> costs;
-    std::map<Column, Column> parents;
-    std::map<Column, int> floors;
-    const auto floorAt = [&](TilePos q) {
-        const Column key{q.x, q.z};
-        if (const auto it = floors.find(key); it != floors.end())
-            return it->second;
-        q.y = columnAt(q).first + 1;
-        if (const auto* edit = saved.column(q.x, q.z);
-            edit && !tileAt(q.x, q.y - 1, q.z))
-            q.y = edit->groundY[ColumnEdit::index(q.x % Chunk::SIZE_X,
-                                                  q.z % Chunk::SIZE_Z)] +
-                  1;
-        while (q.y > 0) {
-            const auto* below = tileAt(q.x, q.y - 1, q.z);
-            if (!below || below->isSolid()) break;
-            --q.y;
-        }
-        // The wet-voxel flood has already ruled out a submerged passage.
-        // A blind pocket underneath a wall is not its spill elevation.
-        const int waterline = columnAt(q).second.surfaceY;
-        for (int y = waterline - 1; y >= q.y; --y) {
-            if (solid({q.x, y, q.z})) {
-                q.y = y + 1;
-                break;
-            }
-        }
-        while (q.y < WORLD_HEIGHT_Y && solid(q)) ++q.y;
-        floors.emplace(key, q.y);
-        return q.y;
-    };
-    std::map<Column, Reservoirs::BasinColumn> upstream;
+    // The connected wet approach certifies which side of the wall is
+    // upstream. Water simply stops at the wall; the downstream reach recedes
+    // like a blocked spring and recovers when the wall is removed.
     auto side = std::make_shared<std::vector<uint64_t>>();
-    for (const auto q : pending) {
-        const Column key{q.x, q.z};
+    side->reserve(pending.size());
+    for (const auto q : pending)
         side->push_back(ReservoirSnapshot::columnKey(q.x, q.z));
-        // A submerged pocket can be reachable from upstream without
-        // exposing a free surface on top of the wall.
-        const int floor = floorAt(q);
-        if (q.y < floor || !costs.emplace(key, Cost{0, 0}).second) continue;
-        const int initial = opening ? water.surfaceY : 0;
-        costs.at(key).first = initial;
-        spill.push({{initial, 0}, key});
-        const int surface = std::max(floor, columnAt(q).second.surfaceY);
-        upstream.emplace(key,
-                         Reservoirs::BasinColumn{{q.x, q.z}, surface, surface});
-    }
     std::sort(side->begin(), side->end());
     side->erase(std::unique(side->begin(), side->end()), side->end());
-    const auto downstreamPockets = [&] {
-        // Work back in from the open edge of the surveyed tail. The least
-        // high route to that edge is the waterline left in a bed hollow.
-        std::map<Column, int> escapes;
-        std::priority_queue<Step, std::vector<Step>, std::greater<>> queue;
-        const auto allowed = [&](TilePos q) {
-            return inside(q) && hydro.containsColumn(q.x, q.z) &&
-                   !std::binary_search(side->begin(), side->end(),
-                                       ReservoirSnapshot::columnKey(q.x, q.z));
-        };
-        for (int dz = -Radius; dz <= Radius; ++dz)
-            for (int dx = -Radius; dx <= Radius; ++dx) {
-                if (std::max(std::abs(dx), std::abs(dz)) != Radius) continue;
-                TilePos q{int(wrapX.wrapTile(p.x + dx)), 0,
-                          int(wrapX.wrapTileZ(p.z + dz))};
-                if (!allowed(q)) continue;
-                const int floor = floorAt(q);
-                const Column key{q.x, q.z};
-                escapes.emplace(key, floor);
-                queue.push({{floor, 0}, key});
-            }
-        std::vector<Reservoirs::BasinColumn> pockets;
-        while (!queue.empty()) {
-            const auto [cost, key] = queue.top();
-            queue.pop();
-            const int escape = cost.first;
-            if (escapes.at(key) != escape) continue;
-            const TilePos q{key.first, 0, key.second};
-            const auto surface = columnAt(q).second;
-            const int floor = floorAt(q);
-            if (surface.reach == water.reach && surface.surfaceY > floor &&
-                escape > floor)
-                pockets.push_back({{q.x, q.z}, floor, escape});
-            for (const auto to : neighbors(q)) {
-                if (to.y || !allowed(to)) continue;
-                const int sill = std::max(escape, floorAt(to));
-                const Column key{to.x, to.z};
-                const auto known = escapes.find(key);
-                if (known != escapes.end() && known->second <= sill) continue;
-                escapes.insert_or_assign(key, sill);
-                queue.push({{sill, 0}, key});
-            }
-        }
-        return pockets;
-    };
-    while (!spill.empty()) {
-        const auto [cost, key] = spill.top();
-        spill.pop();
-        if (costs.at(key) != cost) continue;
-        const TilePos q{key.first, 0, key.second};
-        const auto [crest, length] = cost;
-        if (downstreamPort(q, columnAt(q).second) &&
-            floorAt(q) < columnAt(q).second.surfaceY) {
-            if (!crest || crest >= WORLD_HEIGHT_Y) return {};
-            auto pockets = !opening && !reservoirs()->damAt(water.reach)
-                               ? downstreamPockets()
-                               : std::vector<Reservoirs::BasinColumn>{};
-            Reservoirs::BreachSurvey survey{
-                crest + 1, {}, std::move(side), opening, std::move(pockets)};
-            // Below the spill saddle, water can occupy every connected
-            // low bank, including depressions reached across a lower sill.
-            // Dijkstra has settled every cost below crest at this point.
-            for (const auto& [bank, cost] : costs) {
-                if (cost.first >= crest || upstream.contains(bank)) continue;
-                const TilePos tile{bank.first, 0, bank.second};
-                const auto base = columnAt(tile).second;
-                if (base.wet() && base.reach != water.reach) continue;
-                const int floor = std::max(floorAt(tile), base.surfaceY);
-                if (floor >= crest) continue;
-                upstream.emplace(
-                    bank,
-                    Reservoirs::BasinColumn{
-                        {tile.x, tile.z}, floor, std::max(floor, cost.first)});
-            }
-            for (auto at = key; parents.contains(at); at = parents.at(at)) {
-                const TilePos tile{at.first, 0, at.second};
-                const auto [bed, surface] = columnAt(tile);
-                const int floor = floorAt(tile);
-                if (surface.wet() && floor < surface.surfaceY) continue;
-                upstream.insert_or_assign(
-                    at,
-                    Reservoirs::BasinColumn{{tile.x, tile.z}, floor, crest});
-            }
-            for (const auto& [pos, c] : upstream)
-                if (c.floor <= crest) survey.columns.push_back(c);
-            if (!survey.columns.empty())
-                return std::pair{water.reach, std::move(survey)};
-            return {};
-        }
-        for (const auto neighbor : neighbors(q)) {
-            if (neighbor.y ||
-                std::abs(WorldWrap::delta(neighbor.x, p.x, wrapX.tiles)) >
-                    DamSpillRadius ||
-                std::abs(wrapX.deltaTileZ(neighbor.z, p.z)) > DamSpillRadius ||
-                !hydro.containsColumn(neighbor.x, neighbor.z))
-                continue;
-            const Column target{neighbor.x, neighbor.z};
-            const Cost next{std::max(crest, floorAt(neighbor)), length + 1};
-            if (const auto it = costs.find(target);
-                it != costs.end() && it->second <= next)
-                continue;
-            costs.insert_or_assign(target, next);
-            parents.insert_or_assign(target, key);
-            spill.push({next, target});
-        }
-    }
-    return {};
+    if (side->empty()) return {};
+    Reservoirs::BreachSurvey survey{
+        water.surfaceY, {}, std::move(side), opening};
+    return std::pair{water.reach, std::move(survey)};
 }
 
 void ChunkManager::advanceWater(

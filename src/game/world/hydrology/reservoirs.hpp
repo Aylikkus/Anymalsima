@@ -66,9 +66,9 @@ struct TilePosLess {
     }
 };
 
-// A gameplay-created standing body: a dammed reach's upstream pool, or an
-// enclosed pocket after a split. The footprint certifies which columns the
-// level covers; the level moves with the pool's storage curve.
+// A gameplay-created standing body: a breached basin or an enclosed pocket
+// after a split. The footprint certifies which columns the level covers; the
+// level moves with the pool's storage curve.
 struct PoolFootprint {
     // Floor and connection sill; -1 uses the supplied ground for legacy
     // fixed-footprint pools.
@@ -83,8 +83,7 @@ struct PoolState {
     int level = -1;
     uint8_t fill = 255;
     std::shared_ptr<const PoolFootprint> footprint;
-    uint32_t parent = 0;   // a detached lake compartment masks its old owner
-    int closedCrest = -1;  // no suspended spill sheet after a wall opens
+    uint32_t parent = 0;  // a detached lake compartment masks its old owner
 };
 
 // One phase owner: a standing body, or a single local cell. Frozen volume is
@@ -169,6 +168,7 @@ struct ReservoirSnapshot {
         int periodZ = 0;
         bool belowCut(int x, int z, int surface) const;
         std::optional<uint64_t> damAge{};
+        std::optional<uint64_t> damReopeningAge{};
         bool isolatesLake(uint32_t body, int x, int z) const;
         uint32_t outletLake = 0;
         Vec2i spring{};
@@ -428,9 +428,6 @@ class Reservoirs {
         std::shared_ptr<const std::vector<uint64_t>> damUpstream{};
         // Fraction of the generated cross-section connected at mean stage.
         uint8_t damOpening = 0;
-        // Wet bed below verified downstream escape heights at closure.
-        // Converted into local water once, then saved as local cells.
-        std::vector<BasinColumn> downstreamPockets{};
     };
     using SurfaceFloor = std::function<std::optional<int>(Vec2i)>;
     // A resumable depression survey. Terrain floor samples are requested as
@@ -548,7 +545,6 @@ class Reservoirs {
     bool closeBreach(TilePos opening);
     bool hasBreach(TilePos opening) const;
     WaterVolume held(uint32_t reach) const;
-    WaterVolume inTransit(uint32_t reach) const;
     // Moves at most budget locally owned cells once. Unknown cells freeze the
     // boundary; the caller must certify loaded, empty recipients. Local water
     // resting on a reservoir cell (sink) merges into that body or reach.
@@ -577,7 +573,7 @@ class Reservoirs {
     struct RiverIntake {
         uint32_t reach;
         TilePos cell;
-        bool blocked = false;  // undiverted delivery stays behind a dam
+        bool blocked = false;  // undiverted delivery is held by the reach
         WaterSurface head{WORLD_HEIGHT_Y};
         bool belowDam = false;
         uint8_t opening = 255;
@@ -589,19 +585,12 @@ class Reservoirs {
                    bool gameTime = false);
     uint64_t step() const { return budgetStep; }
 
-    // Runtime standing water registered by gameplay: a dammed reach's
-    // upstream pool, or an enclosed pocket after a split. Pool footprints
-    // certify which columns a level change covers; the curve stores the
-    // volume (constant-area until a survey refines it).
+    // Runtime standing water registered by gameplay: a breached basin or an
+    // enclosed pocket after a split. Pool footprints certify which columns a
+    // level change covers; the curve stores the volume (constant-area until a
+    // survey refines it).
     bool definePool(uint32_t body, const StorageCurve& curve,
                     std::vector<Vec2i> footprint);
-    // Accepts a confirmed dam crest: the reach's held delivery fills the
-    // upstream pool up to the crest height, and the surplus spills into the
-    // receiver (a standing body, the old downstream body, or another sink)
-    // at a bounded rate. poolBody may equal receiver for a terminal pool.
-    bool setSpillRoute(uint32_t reach, uint32_t poolBody, uint32_t receiver,
-                       int height, WaterVolume ratePerStep);
-    std::optional<int> spillHeight(uint32_t reach) const;
     // Registers an exposed aquifer outlet from the terrain edit path, keyed
     // to the stable generated rock site so reopening another face or
     // reloading a chunk cannot duplicate the source. Sealing the face closes
@@ -620,8 +609,8 @@ class Reservoirs {
     // reverses and the pocket refills from the reservoir.
     bool setPortal(TilePos cell, uint32_t body);
     bool clearPortal(TilePos cell);
-    // Applies portal exchanges and spill deliveries once. Called on the
-    // owner thread between fixed steps.
+    // Applies portal exchanges once. Called on the owner thread between fixed
+    // steps.
     void reconcile();
 
     LavaFlow lava;
@@ -654,14 +643,6 @@ class Reservoirs {
         unsigned percent = 100;
         uint32_t receiver = 0;
         WaterVolume held = 0;
-        unsigned remainder = 0;
-    };
-    // Confirmed dam crest: held delivery fills the pool, surplus spills.
-    struct Spill {
-        uint32_t pool = 0;  // upstream pool behind the dam
-        uint32_t body = 0;  // receiver below the crest
-        int height = 0;     // crest elevation
-        WaterVolume rate = 0;
         unsigned remainder = 0;
     };
     // A runtime aquifer outlet keyed to a generated rock site. One rock, one
@@ -731,19 +712,6 @@ class Reservoirs {
     void buildNaturalBudget();
     WaterVolume lakeOutletRate(uint32_t body) const;
     int lakeOutletSill(uint32_t body) const;
-    void beginRiverTransit(uint32_t reach, TilePos wall,
-                           const BreachSurvey& survey);
-    WaterVolume advanceRiverTransit(uint32_t reach, WaterVolume amount,
-                                    uint64_t elapsed);
-    struct TransitBand {
-        uint64_t seconds;
-        WaterVolume rate;
-    };
-    struct RiverTransit {
-        unsigned delay;
-        std::deque<TransitBand> bands;
-    };
-    std::map<uint32_t, RiverTransit> riverTransit;
     void updateRiverStage(uint32_t reach,
                           std::shared_ptr<ReservoirSnapshot>& next,
                           ReservoirChange& change);
@@ -773,7 +741,6 @@ class Reservoirs {
     std::map<uint32_t, WaterVolume> stores;
     std::map<uint32_t, ReachDelivery> deliveries;
     std::map<uint32_t, WaterVolume> lossRates;
-    std::map<uint32_t, Spill> spills;
     struct Breach {
         uint32_t reach;
         uint32_t pool;
@@ -783,6 +750,9 @@ class Reservoirs {
         bool dam = false;
         uint32_t parent = 0;
         uint64_t closedAt = 0;
+        // Set when the wall is removed; the downstream front recovers from
+        // the closure until the breach is retired.
+        uint64_t reopenedAt = 0;
         unsigned gapRemainder = 0;
         // Derived from the generated river on opening and restore.
         bool gradedInlet = false;

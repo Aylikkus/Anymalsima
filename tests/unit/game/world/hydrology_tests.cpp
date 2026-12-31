@@ -272,7 +272,7 @@ TEST(hydrology_ledgers_require_current_versions) {
         }
         return false;
     };
-    for (const uint16_t version : {1, 2, 5, 10, 14})
+    for (const uint16_t version : {1, 2, 5, 10, 14, 15})
         CHECK(rejected(container, "RSVR", version));
     auto lava = container;
     lava.put("LAVA", 1, Bytes{});
@@ -2454,58 +2454,6 @@ TEST(hydrology_reservoir_river_budget) {
           curve.volumeAt(level - 1) - curve.volumeAt(level - 2));
 }
 
-TEST(hydrology_dam_pool_spills_at_crest) {
-    auto world = riverLodScene(32);
-    const auto generated =
-        GeneratedHydrology::build(world, {}, true, true, true);
-    const auto& reaches = generated->riverReaches();
-    const auto main =
-        std::find_if(reaches.begin(), reaches.end(), [](const auto& reach) {
-            return reach.end == GeneratedHydrology::RiverEnd::Sea;
-        });
-    CHECK(main != reaches.end());
-    const auto sea = GeneratedHydrology::Sea;
-    constexpr int top = WaterSurface::SeaBoundary;
-    constexpr uint32_t pool = 9001;  // upstream pool behind the dam
-
-    Reservoirs dam(generated);
-    // The pool: one column at the crest height. Constant area is enough to
-    // make the crest crossing exact. The sea gets the same constant-area
-    // treatment as the river budget fixture so its accounting is exact.
-    const auto curve = StorageCurve::constantArea(1, top - 20, top - 4);
-    std::vector<Vec2i> footprint{{main->spring.tile}};
-    CHECK(dam.definePool(pool, curve, footprint));
-    dam.define(sea, StorageCurve::constantArea(100, top - 20, top));
-    // The dam closes the generated route; the spill crosses the crest into
-    // the sea once the pool tops out.
-    CHECK(dam.setReachDelivery(main->id, 0));
-    // The crest spills into the sea; the pool behind the dam fills first.
-    CHECK(dam.setSpillRoute(main->id, pool, sea, top - 4, 100));
-    const auto crest = dam.spillHeight(main->id);
-    CHECK(crest.has_value());
-    EQUAL(*crest, top - 4, "spill stands at the dam crest");
-
-    dam.advanceTo(WaterUnitsPerBlock);
-    // One step's delivery fills the pool toward the crest; the sea is
-    // untouched until the pool tops out.
-    EQUAL(dam.exchanged(ReservoirExchange::River), 0,
-          "nothing crosses while the pool fills");
-    CHECK(dam.snapshot()->pools.at(pool).level >= 0);
-
-    dam.advanceTo(2 * WaterUnitsPerBlock);
-    // The pool tops the crest and the surplus crosses at the spill rate.
-    const auto after = dam.snapshot()->pools.at(pool).level;
-    CHECK(after >= 0);
-    CHECK(dam.exchanged(ReservoirExchange::River) > 0);
-    // The pool level never exceeds the crest while the spill is closed.
-    CHECK(dam.snapshot()->pools.at(pool).level <= top - 4);
-
-    // Reopening the route drains the held volume downstream once.
-    CHECK(dam.setReachDelivery(main->id, 100));
-    dam.advanceTo(3 * WaterUnitsPerBlock);
-    EQUAL(dam.held(main->id), 0, "reopening drains the held delivery");
-}
-
 TEST(hydrology_portal_drains_pocket_and_refills) {
     const auto world = basinWorld();
     const auto hydrology = GeneratedHydrology::build(world);
@@ -3567,7 +3515,7 @@ TEST(hydrology_editor_water_crosses_ready_boundary) {
           "water falls across the slab and joins the sea");
 }
 
-TEST(hydrology_editor_dam_backs_up_river) {
+TEST(hydrology_editor_dam_stops_and_restores_river) {
     auto world = riverLodScene(32);
     world.hydrology = GeneratedHydrology::build(world, {}, true, false, true);
     world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
@@ -3578,6 +3526,9 @@ TEST(hydrology_editor_dam_backs_up_river) {
     const int z = main.spring.tile.y;
     const auto middle = sampler.waterAt(x, z);
     CHECK(middle.reach == main.id && middle.flow.x < 0);
+    const auto upstream = sampler.waterAt(x + 1, z);
+    const auto downstream = sampler.waterAt(x - 1, z);
+    CHECK(upstream.reach == main.id && downstream.reach == main.id);
     std::vector<TilePos> wall;
     for (int dz = -48; dz <= 48; ++dz) {
         const auto c = sampler.column(x, z + dz);
@@ -3593,38 +3544,24 @@ TEST(hydrology_editor_dam_backs_up_river) {
         CHECK(f.editor.placeBlock(p, 1) == EditStatus::Applied);
     }
     f.load(open);
-    const auto upstream = sampler.waterAt(x + 1, z);
-    const TilePos backedUp{x + 1, upstream.surfaceY, z};
-    f.load(backedUp);
-    f.load({backedUp.x, backedUp.y - 1, backedUp.z});
     f.chunks.advanceWater(1);
     CHECK(!world.reservoirs->damAt(main.id));
     CHECK(world.reservoirs->riverControlAt(main.id));
     const auto partial = world.reservoirs->snapshot();
     CHECK(partial->riverStages.at(main.id).percent < 100);
-    const auto tail = world.reservoirs->inTransit(main.id);
-    CHECK(tail > 0);
     const auto gate =
         TileShape::make(TileShapeProfile::Wall10, TileFacing::NegX);
     CHECK(f.editor.placeBlock(open, 1, gate) == EditStatus::Applied);
     CHECK(!f.chunks.tileAt(open.x, open.y, open.z)->isLiquid());
     f.chunks.advanceWater(2);
-    const auto pond = world.reservoirs->snapshot();
+    const auto dam = world.reservoirs->snapshot();
     CHECK(world.reservoirs->damAt(main.id));
-    EQUAL(pond->pools.size(), 1u, "one certified upstream pool");
-    const auto pool = pond->pools.begin()->first;
-    CHECK(world.reservoirs->volume(pool) > 0);
-    const auto receiver = sampler.waterAt(x - 1, z);
-    sampler.setReservoirs(pond);
-    EQUAL(sampler.waterAt(x - 1, z).height(), receiver.height(),
+    CHECK(dam->pools.empty());
+    sampler.setReservoirs(dam);
+    EQUAL(sampler.waterAt(x + 1, z).height(), upstream.height(),
+          "water stops at the wall at its natural level");
+    EQUAL(sampler.waterAt(x - 1, z).height(), downstream.height(),
           "closing the wall preserves downstream water on the first tick");
-    CHECK(std::any_of(
-        pond->pools.at(pool).footprint->columns.begin(),
-        pond->pools.at(pool).footprint->columns.end(), [&](const auto& column) {
-            const int px = int(column.first >> 32);
-            const int pz = int(uint32_t(column.first));
-            return sampler.waterAt(px, pz).height() > column.second.first;
-        }));
     std::set<ChunkCoord, decltype([](ChunkCoord a, ChunkCoord b) {
                  return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z);
              })>
@@ -3641,23 +3578,32 @@ TEST(hydrology_editor_dam_backs_up_river) {
     Reservoirs restored(world.hydrology);
     restored.restore(world.reservoirs->encode());
     CHECK(restored.damAt(main.id));
-    EQUAL(restored.inTransit(main.id), world.reservoirs->inTransit(main.id),
-          "reload preserves mobile water below the wall");
     const auto loadedMask =
         restored.snapshot()->riverStages.at(main.id).damUpstream;
     CHECK(loadedMask &&
-          *loadedMask == *pond->riverStages.at(main.id).damUpstream);
-    f.chunks.advanceWater(86400, std::chrono::seconds::zero());
-    EQUAL(world.reservoirs->step(), 86400u, "unloaded dam still advances");
+          *loadedMask == *dam->riverStages.at(main.id).damUpstream);
+    f.chunks.advanceWater(7200, std::chrono::seconds::zero());
     sampler.setReservoirs(world.reservoirs->snapshot());
-    EQUAL(sampler.waterAt(x - 1, z).height(), receiver.height(),
-          "delivery resumes over the crest");
-    CHECK(world.reservoirs->volume(pool) > 0);
-    restored.advanceTo(86400);
-    EQUAL(restored.volume(pool), world.reservoirs->volume(pool),
-          "an unloaded dam retains the same impoundment as its saved copy");
-    EQUAL(restored.inTransit(main.id), world.reservoirs->inTransit(main.id),
-          "overtopping enters the same downstream transit store");
+    const auto receding = sampler.waterAt(x - 1, z);
+    CHECK(receding.wet() && receding.height() < downstream.height());
+    EQUAL(sampler.waterAt(x + 1, z).height(), upstream.height(),
+          "upstream water stays still while the reach below recedes");
+    CHECK(world.reservoirs->snapshot()->pools.empty());
+    restored.advanceTo(7200);
+    {
+        const auto& a = restored.snapshot()->riverStages.at(main.id);
+        const auto& b = world.reservoirs->snapshot()->riverStages.at(main.id);
+        CHECK(a.damAge == b.damAge);
+        EQUAL(a.percent, b.percent, "save and reload preserve dam supply");
+        CHECK(a.damUpstream && b.damUpstream &&
+              *a.damUpstream == *b.damUpstream);
+    }
+    f.chunks.advanceWater(86400, std::chrono::seconds::zero());
+    sampler.setReservoirs(world.reservoirs->snapshot());
+    CHECK(!sampler.waterAt(x - 1, z).wet());
+    EQUAL(sampler.waterAt(x + 1, z).height(), upstream.height(),
+          "the dammed river stays at its natural level");
+    CHECK(world.reservoirs->snapshot()->pools.empty());
     f.load(open, wallBlob);
     const auto reloadedGate = f.chunks.cellAt(open.x, open.y, open.z);
     CHECK(reloadedGate && reloadedGate->shape == gate &&
@@ -3669,11 +3615,32 @@ TEST(hydrology_editor_dam_backs_up_river) {
         if (f.tile(p).isSolid())
             CHECK(f.editor.removeBlock(p) == EditStatus::Applied);
     }
-    const auto retained = world.reservoirs->volume(pool);
-    f.chunks.advanceWater(86400 + (retained + 254) / 255);
+    f.chunks.advanceWater(86401);
     CHECK(!world.reservoirs->damAt(main.id));
-    EQUAL(world.reservoirs->volume(pool), 0,
-          "opening a wall drains previously stored head");
+    sampler.setReservoirs(world.reservoirs->snapshot());
+    CHECK(!sampler.waterAt(x - 1, z).wet());
+    f.chunks.advanceWater(86400 + 7200);
+    sampler.setReservoirs(world.reservoirs->snapshot());
+    const auto restoring = sampler.waterAt(x - 1, z);
+    CHECK(restoring.wet() && restoring.height() > 0 &&
+          restoring.height() < downstream.height());
+    Reservoirs resumed(world.hydrology);
+    resumed.restore(world.reservoirs->encode());
+    {
+        const auto& a = resumed.snapshot()->riverStages.at(main.id);
+        const auto& b = world.reservoirs->snapshot()->riverStages.at(main.id);
+        CHECK(a.damAge == b.damAge);
+        CHECK(a.damReopeningAge == b.damReopeningAge);
+        CHECK(a.damUpstream && b.damUpstream &&
+              *a.damUpstream == *b.damUpstream);
+    }
+    resumed.advanceTo(2 * 86400);
+    f.chunks.advanceWater(2 * 86400);
+    sampler.setReservoirs(world.reservoirs->snapshot());
+    EQUAL(sampler.waterAt(x - 1, z).height(), downstream.height(),
+          "water eventually restores the original river");
+    CHECK(world.reservoirs->snapshot()->cells.empty());
+    CHECK(world.reservoirs->snapshot()->pools.empty());
     CHECK(!world.reservoirs->exchanged(ReservoirExchange::Input));
 }
 
@@ -3732,13 +3699,10 @@ TEST(hydrology_editor_staggered_dam_seals_deep_channel) {
     f.chunks.advanceWater(86400);
     CHECK(world.reservoirs->damAt(reach.id));
     const auto state = world.reservoirs->snapshot();
-    CHECK(std::any_of(state->pools.begin(), state->pools.end(),
-                      [&](const auto& pool) {
-                          return pool.second.level >= center.water.surfaceY;
-                      }));
+    CHECK(state->pools.empty());
 }
 
-TEST(hydrology_dam_transit_balances_with_a_tributary) {
+TEST(hydrology_dam_bulk_advance_matches_steps) {
     auto world = riverLodScene(32);
     world.hydrology = GeneratedHydrology::build(world, {}, true, false, true);
     world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
@@ -3746,9 +3710,6 @@ TEST(hydrology_dam_transit_balances_with_a_tributary) {
     SurfaceSampler terrain(world, f.assets);
     auto& water = *world.reservoirs;
     const auto& main = world.hydrology->riverReaches().front();
-    const auto& branch = world.hydrology->riverReaches().back();
-    CHECK(branch.end == GeneratedHydrology::RiverEnd::Confluence);
-    CHECK(branch.receiver == main.id);
     const int period = world.hydrology->periodX();
     const int x = main.spring.tile.x - 24, z = main.spring.tile.y;
     for (int dz = -16; dz <= 16; ++dz) {
@@ -3762,27 +3723,26 @@ TEST(hydrology_dam_transit_balances_with_a_tributary) {
     }
     f.chunks.commitWaterEdits();
     CHECK(water.damAt(main.id));
-    const auto pool = water.snapshot()->pools.begin()->first;
-    const auto initial = water.inTransit(main.id);
-    CHECK(initial > 0);
+    CHECK(water.snapshot()->pools.empty());
     Reservoirs saved(world.hydrology);
     saved.restore(water.encode());
     constexpr uint64_t Seconds = 32;
     for (uint64_t second = 1; second <= Seconds; ++second)
         water.advanceTo(second);
     saved.advanceTo(Seconds);
-    const auto rate =
-        WaterVolume(main.spring.unitsPerStep) + branch.spring.unitsPerStep;
-    EQUAL(water.inTransit(main.id) + water.volume(pool) +
-              water.exchanged(ReservoirExchange::River),
-          initial + rate * Seconds, "dam ledger balances across the junction");
-    EQUAL(saved.inTransit(main.id), water.inTransit(main.id),
-          "bulk advance retires the same original downstream inventory");
-    EQUAL(saved.volume(pool), water.volume(pool),
-          "bulk advance impounds the same incoming volume");
-    EQUAL(saved.exchanged(ReservoirExchange::River),
-          water.exchanged(ReservoirExchange::River),
-          "bulk advance delivers the same volume");
+    {
+        const auto& a = saved.snapshot()->riverStages.at(main.id);
+        const auto& b = water.snapshot()->riverStages.at(main.id);
+        CHECK(a.damAge == b.damAge);
+        EQUAL(a.percent, b.percent, "bulk advance matches dam supply");
+        CHECK(a.damUpstream && b.damUpstream &&
+              *a.damUpstream == *b.damUpstream);
+    }
+    CHECK(saved.snapshot()->pools.empty());
+    CHECK(water.snapshot()->pools.empty());
+    EQUAL(saved.exchanged(ReservoirExchange::Input),
+          water.exchanged(ReservoirExchange::Input),
+          "bulk advance matches one-second delivery");
 }
 
 TEST(hydrology_editor_dam_across_diagonal_reach) {
@@ -3824,6 +3784,8 @@ TEST(hydrology_editor_dam_across_diagonal_reach) {
     sampler.setReservoirs(resumed.snapshot());
     EQUAL(sampler.waterAt(x - 3, z - 3).height(), falling.height(),
           "reloading mid-recession preserves the downstream waterline");
+    const auto upstreamBefore = sampler.waterAt(x + 3, z + 3);
+    CHECK(upstreamBefore.reach == reach.id);
     const int wallTop = center.surfaceY + 12;
     std::vector<EditRequest> highWall;
     for (int dz = -12; dz <= 12; ++dz)
@@ -3841,21 +3803,15 @@ TEST(hydrology_editor_dam_across_diagonal_reach) {
     f.chunks.commitWaterEdits();
     world.reservoirs->advanceTo(86400);
     const auto state = world.reservoirs->snapshot();
-    const auto& pond = state->pools.begin()->second;
-    CHECK(pond.level < wallTop);
-    CHECK(pond.fill <= 32);  // shallow flow over the lowest saddle
-    bool spillsOverBank = false;
-    for (const auto& [key, band] : pond.footprint->columns) {
-        const int bx = int(key >> 32), bz = int(uint32_t(key));
-        const auto [ground, base] = world.hydrology->sampleColumn(bx, bz);
-        if (!base.wet() && band.second == pond.level - 1 &&
-            state->projectLocal(bx, bz, ground, {}).wet())
-            spillsOverBank = true;
-    }
-    CHECK(spillsOverBank);
+    CHECK(state->pools.empty());
+    sampler.setReservoirs(state);
+    CHECK(!sampler.waterAt(x - 3, z - 3).wet());
+    CHECK(sampler.waterAt(x + 3, z + 3).wet());
+    EQUAL(sampler.waterAt(x + 3, z + 3).height(), upstreamBefore.height(),
+          "the upstream diagonal reach keeps its natural level");
 }
 
-TEST(hydrology_headwater_dam_responds_to_crest_and_floor_edits) {
+TEST(hydrology_headwater_dam_responds_to_floor_and_spring_edits) {
     auto world = riverLodScene(32);
     world.hydrology = GeneratedHydrology::build(world, {}, true, false, true);
     world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
@@ -3868,15 +3824,13 @@ TEST(hydrology_headwater_dam_responds_to_crest_and_floor_edits) {
     CHECK(center.water.reach == reach.id);
     const auto after = sampler.column(x - 12, z);
     CHECK(after.water.reach == reach.id);
+    const auto upstream = sampler.waterAt(x + 1, z);
+    CHECK(upstream.reach == reach.id);
     f.load({x - 12, after.water.topTile(), z});
     const TilePos gate{x, center.surfaceY + 1, z};
-    std::vector<TilePos> caps;
     for (int dz = -10; dz <= 10; ++dz) {
         const auto c = sampler.column(x, z + dz);
         if (c.water.reach != reach.id) continue;
-        const TilePos cap{x, c.water.surfaceY, z + dz};
-        f.load(cap);
-        caps.push_back(cap);
         for (int y = c.surfaceY + 1; y < c.water.surfaceY; ++y) {
             const TilePos p{x, y, z + dz};
             f.load(p);
@@ -3893,29 +3847,12 @@ TEST(hydrology_headwater_dam_responds_to_crest_and_floor_edits) {
           LiquidType::Water);
 
     f.chunks.advanceWater(86400);
-    const auto pool = water.snapshot()->pools.begin()->first;
-    const auto stored = water.volume(pool);
-    CHECK(stored > 0);
-    const auto spill = std::find_if(caps.begin(), caps.end(), [&](TilePos p) {
-        return f.tile(p).liquid == LiquidType::Water;
-    });
-    CHECK(spill != caps.end());
-    CHECK(f.tile({x - 12, after.water.topTile(), z}).liquid ==
-          LiquidType::Water);
-    for (auto cap : caps)
-        CHECK(f.editor.placeBlock(cap, 1) == EditStatus::Applied);
-    f.chunks.commitWaterEdits();
-    CHECK(water.damAt(reach.id));
-    EQUAL(water.volume(pool), stored,
-          "raising the crest preserves stored water");
-    CHECK(f.tile({x - 12, after.water.topTile(), z}).liquid ==
-          LiquidType::Water);
-    CHECK(f.editor.removeBlock(*spill) == EditStatus::Applied);
-    f.chunks.advanceWater(2 * 86400);
-    CHECK(water.damAt(reach.id));
-    CHECK(f.tile(*spill).liquid == LiquidType::Water);
-    CHECK(f.tile({x - 12, after.water.topTile(), z}).liquid ==
-          LiquidType::Water);
+    sampler.setReservoirs(water.snapshot());
+    CHECK(!sampler.waterAt(x - 12, z).wet());
+    CHECK(sampler.waterAt(x + 1, z).wet());
+    EQUAL(sampler.waterAt(x + 1, z).height(), upstream.height(),
+          "water stays still upstream of the dam");
+    CHECK(water.snapshot()->pools.empty());
 
     const int floor = std::min(
         {sampler.height(x + 1, z), center.surfaceY, sampler.height(x - 1, z)});
@@ -3927,9 +3864,8 @@ TEST(hydrology_headwater_dam_responds_to_crest_and_floor_edits) {
         }
     f.chunks.commitWaterEdits();
     CHECK(!water.damAt(reach.id));
-    CHECK(f.tile(*spill).liquid == LiquidType::None);
     CHECK(f.tile({x - 12, after.water.topTile(), z}).liquid ==
-          LiquidType::Water);
+          LiquidType::None);
     for (int y = floor; y <= center.surfaceY; ++y)
         CHECK(f.editor.placeBlock({x, y, z}, 1) == EditStatus::Applied);
     f.chunks.commitWaterEdits();

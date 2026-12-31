@@ -57,7 +57,7 @@ files are unavailable in a later session.
   returns early for depression regions, producing bare substrate or salt crust before
   the normal neighboring-soil blend.
 - **Runtime rivers.** [Reservoirs](../../src/game/world/hydrology/reservoirs.cpp) routes
-  spring discharge, lake outlets, dam holds and downstream transit on a coarse budget
+  spring discharge, lake outlets and dam recession/recovery on a coarse budget
   clock. Chunk reconciliation projects mean river stages back into voxels. The
   [chunk mesher](../../src/game/world/chunk/chunk_mesher.cpp) uses generated direction
   and can draw a waterfall sheet along a rock face. Local spill flow already uses
