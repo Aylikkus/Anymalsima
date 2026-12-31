@@ -10,8 +10,16 @@
         },
         "grass": {
             "material": "foliage.grass_blade",
-            "short_m": [0.10, 0.30],
-            "tall_m": [0.45, 0.90],
+            "short_m": [0.18, 0.34],
+            "tall_m": [0.68, 1.0],
+            "tall_weight": 0.69,
+            "blades": 128,
+            "width_m": 0.044,
+            "root_shade": 0.62,
+            "tip": "#eaff91",
+            "lean": 0.075,
+            "bend": 0.08,
+            "wind": 1.1,
             "item": "core:hay",
             "yield": [1, 5],
             "seed": "core:grass_seed"

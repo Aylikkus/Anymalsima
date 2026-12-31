@@ -236,7 +236,7 @@ A plant species is a recipe: where it grows, how it grows over time, and the
 
 ### `kind`
 
-One of `grass_tuft`, `flower`, `fern`, `herb`, `bush`, `shrub`, `succulent`.
+For individual plants, one of `grass_tuft`, `flower`, `fern`, `herb`, `bush`, `shrub`, `succulent`.
 It is descriptive (future systems such as animals use it); the look comes
 from the parts.
 
@@ -531,13 +531,56 @@ Use `"kind": "dense_grass"` and a `grass` object in a flora entry with
 `placement.ground_cover.required`. Each cover needs a unique priority among
 competing dense species. Ordinary reeds and sedges still use `grass_tuft`.
 The recipe requires a foliage material, cut item and planting item.
-A minimal recipe with the default height curve is
+The first entry in [flora.json](../../assets/data/flora/flora.json) is
+the working example. Replace it in place to try the following settings.
 
 ```json
 {
-  "material": "foliage.grass_blade",
-  "item": "core:hay",
-  "seed": "core:grass_seed",
-  "quality": [[0,0.4],[10,0.55],[25,0.8],[40,0.95],[50,1]]
+    "name": "flora.grass_tuft",
+    "kind": "dense_grass",
+    "placement": {
+        "ground_cover": {"required": ["ground_covers.meadow_grass", "ground_covers.steppe_grass"]},
+        "climate": [{}],
+        "max_slope": 1,
+        "priority": 0
+    },
+    "grass": {
+        "material": "foliage.grass_blade",
+        "short_m": [0.18, 0.34],
+        "tall_m": [0.68, 1.0],
+        "tall_weight": 0.69,
+        "blades": 128,
+        "width_m": 0.044,
+        "root_shade": 0.62,
+        "tip": "#eaff91",
+        "lean": 0.075,
+        "bend": 0.08,
+        "wind": 1.1,
+        "item": "core:hay",
+        "yield": [1, 5],
+        "seed": "core:grass_seed"
+    }
 }
 ```
+
+The table lists parser defaults. The shipped recipe above overrides several
+values for a taller, denser field. The optional fields go inside `grass`. Distances are in metres.
+Normal placement checks use soil, climate, vegetation, slope and required
+ground cover. The existing cover density includes vegetation and terrain
+effects. A planted patch uses the cover appropriate to its soil and climate.
+
+| Fields | Default and meaning |
+| --- | --- |
+| `short_m`, `tall_m` | [0.10, 0.30] and [0.45, 0.90]. Non-overlapping mature ranges from 0.04 to 1. |
+| `tall_weight`, `region_m`, `patch_m`, `variation` | 0.5, 96, 13, 0.2. The tall threshold responds to moisture and fertility. Variation mixes per-tile randomness into the length. |
+| `quality` | [[0,0.4],[10,0.55],[25,0.8],[40,0.95],[50,1]]. Increasing soil ratings with nondecreasing positive height multipliers up to 1. End values hold outside the curve. |
+| `blades`, `width_m` | 64 blades per full tile (1–128), 0.028 wide. |
+| `taper`, `bend`, `lean`, `root_shade`, `tip` | 0.95, 0.18, 0.12, 0.48 and "#fffac4". Scalars range from zero to one. |
+| `wind`, `contact` | 1 and 1. Wind ranges from zero to two. Contact ranges from zero to one. |
+| `maturity_days`, `recovery_days`, `stubble_m` | 12 days from sowing, 6 from cutting, 0.04 m of stubble capped at half mature height. Rich soil accelerates both. |
+| `minimum_growth`, `yield` | 0.55 and [1,5]. Coverage, mature height and growth scale the count between integer bounds. Keep the maximum within the item's stack size. |
+
+In a developer build open F3 → Plant and harvest. Arm a grass tool and
+click topsoil. Cutting leaves the overlay. Uprooting mature grass gives one
+seed and clears the overlay until sowing. Ordinary Harvest handles individual
+plants independently. Generator 94 requires a fresh world.

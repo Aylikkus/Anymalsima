@@ -14,6 +14,8 @@ inline FloraMesh mesh(const IAssets& assets, uint32_t key) {
     const auto shape = *TileShape::fromCode(uint8_t(key));
     FloraSpeciesRule support;
     support.maxSlope = species.placement.max_slope;
+    Tile soil{};
+    soil.block_id = 1;
     FloraMesh out;
     const int band = (key >> 24) & 3;
     const int count = std::max(1, int(g.blades) / (band == 0   ? 1
@@ -25,13 +27,13 @@ inline FloraMesh mesh(const IAssets& assets, uint32_t key) {
             return float(SoilGenerator::unit(i, (key >> 8) & 255, salt));
         };
         float x = roll(13), z = roll(71), a = roll(77) * 6.283185f;
-        const auto root = floraSupportHeight(support, {Tile{1}, shape}, x, z);
+        const auto root = floraSupportHeight(support, {soil, shape}, x, z);
         if (!root) continue;
-        float length = .72f + .28f * roll(93);
+        float length = .78f + .22f * roll(93);
         for (int j = 0; j <= segments; ++j) {
             float t = float(j) / segments;
             float width =
-                (band == 2 ? .34f : g.width * (band == 1 ? 2.4f : 1.f)) *
+                (band == 2 ? .42f : g.width * (band == 1 ? 2.2f : 1.f)) *
                 (.38f + .26f * roll(32)) *
                 (1 - (band == 2 ? .28f : g.taper) * t);
             float shade =
