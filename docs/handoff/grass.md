@@ -373,3 +373,9 @@ Natural cuts expire, while planted roots and deliberate clearings persist.
 mature patch returns one seed. Sow consumes one seed. The saved developer
 inventory shows its contents in the same panel. The action test exercises
 double cutting, recovery, seed accounting and a failed sow.
+
+8. The distant terrain sampler reads the same immutable grass events and
+growth day. Extra top triangles carry their canopy lift in negative U.
+Terrain detail masks, wind and fog are handled in the terrain shader.
+Spacing above eight metres falls back to painted cover. The LOD case
+compares a generated column with its live tiles and a reloaded cut field.

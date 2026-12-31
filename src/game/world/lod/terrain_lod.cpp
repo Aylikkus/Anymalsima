@@ -1635,6 +1635,50 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
             v.ny = 1 / n;
             v.nz = -dz / n;
         }
+    // Duplicate only the exposed, grass-bearing top triangles. Negative U
+    // below -2 carries the lift. Keep the ground and water meshes intact.
+    if (!waterOnly && p.spacing <= 8) {
+        std::unordered_map<uint64_t, float> heights;
+        auto sample = [&](int x, int z) {
+            auto [it, added] = heights.try_emplace(editKey(x, z));
+            if (added) it->second = sampler.grassHeight(x, z);
+            return it->second;
+        };
+        const size_t count = mesh.indices.size();
+        for (size_t i = 0; i < count; i += 3) {
+            if (i % 768 == 0 && cancelled.load(std::memory_order_relaxed))
+                return {};
+            const auto& a = mesh.vertices[mesh.indices[i]];
+            if (a.ny < .65f || a.v != 0 || a.layer < -1) continue;
+            std::array<BlockVertex, 3> canopy{
+                a, mesh.vertices[mesh.indices[i + 1]],
+                mesh.vertices[mesh.indices[i + 2]]};
+            int x = mesh.origin.x + int((a.x + canopy[1].x + canopy[2].x) / 3);
+            int z = mesh.origin.y + int((a.z + canopy[1].z + canopy[2].z) / 3);
+            float center = sample(x, z);
+            if (center <= .006f) continue;
+            for (auto& v : canopy) {
+                int vx = mesh.origin.x + int(v.x),
+                    vz = mesh.origin.y + int(v.z);
+                float sum = 0;
+                int offset = std::max(1, p.spacing / 2);
+                for (int dx : {-offset, offset - 1})
+                    for (int dz : {-offset, offset - 1}) {
+                        if (std::abs(
+                                float(sampler.height(vx + dx, vz + dz) + 1) -
+                                v.y) <= 1.01f)
+                            sum += sample(vx + dx, vz + dz);
+                    }
+                float lift =
+                    .84f * std::lerp(center, .25f * sum, stepped ? .45f : .85f);
+                v.u = -2.f - lift;
+                mesh.bounds.maxY =
+                    std::max(mesh.bounds.maxY, v.y + lift * 1.1f);
+                mesh.indices.push_back(uint32_t(mesh.vertices.size()));
+                mesh.vertices.push_back(v);
+            }
+        }
+    }
     using Key = std::array<uint32_t, sizeof(BlockVertex) / sizeof(uint32_t)>;
     struct Hash {
         size_t operator()(const Key& k) const {

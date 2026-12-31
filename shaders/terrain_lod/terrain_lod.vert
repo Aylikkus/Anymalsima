@@ -19,6 +19,11 @@ void main()
     v_patch = a_position.xz;
     if (a_texcoord1 < -2.5 && a_texcoord1 > -3.5)
         vertex.y += min(1.0, length(a_texcoord0)) * riverRise(v_position.xz + u_world_eye.xz);
+    if (a_texcoord1 >= -1.0 && a_texcoord0.x < -2.0) {
+        vec2 atlas = mod(u_lod_sun_frame.xy + a_position.xz, vec2_splat(128.0));
+        float gust = sin(dot(atlas, vec2(4.0, 3.0)) * 0.049087385 + u_world_water.x * 1.7);
+        vertex.y += (-2.0 - a_texcoord0.x) * (1.0 + 0.045 * gust);
+    }
     gl_Position = mul(u_modelViewProj, vec4(vertex, 1.0));
     v_normal = a_normal;
     // Shade a liquid top as one surface across triangulated ramps.

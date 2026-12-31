@@ -202,6 +202,8 @@ class SurfaceSampler {
     // Ground cover of the column's surface after edits (none where an edit
     // moved the ground).
     CoverTexel cover(int x, int z);
+    float grassHeight(int x, int z);
+    std::shared_ptr<const class FloraSpeciesTable> grassRules;
     // Highest structure tile of the chunk column containing (x, z), or -1.
     int structureTop(int x, int z);
     // Whether the tile belongs to a flagged 3x3 cliff landmark cell.

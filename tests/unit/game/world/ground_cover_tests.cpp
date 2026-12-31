@@ -806,3 +806,45 @@ TEST(cover_sphere_folds) {
     CHECK(same > 25);
     CHECK(rock > 25);
 }
+
+#include "world/flora/grass.hpp"
+#include "world/save/terrain_edits_codec.hpp"
+TEST(dense_grass_lod) {
+    test::FloraAssets assets;
+    test::loadMeadow(assets);
+    loadTestRock(assets);
+    assets.load<Flora>(Json::parse(
+        R"([{"name":"meadow","kind":"dense_grass","placement":{"ground_cover":{"required":["ground_covers.meadow"]},"climate":[{}]},"grass":{"material":"leaf","item":"hay","seed":"seed"}}])"));
+    auto world = plainsWorld();
+    FloraSpeciesTable table(assets);
+    SurfaceSampler sampler(world, assets);
+    TerrainEdits edits;
+    auto column = generate(world, assets, 16, 16);
+    int hits = 0;
+    for (int z = 256; z < 272; ++z)
+        for (int x = 256; x < 272; ++x) {
+            int y = sampler.height(x, z);
+            auto tile = column.tile(x % 16, y, z % 16);
+            auto patch = grass::at(table, world, x, y, z, tile);
+            float h = sampler.grassHeight(x, z);
+            CHECK(std::abs(h - patch.coverage * patch.height) < .0001f);
+            if (h <= 0) continue;
+            ++hits;
+            grass::Event event{grass::State::Cut,   1,
+                               tile.block_id,       tile.cover,
+                               tile.coverDensity(), 0};
+            edits.setGrass({x, y, z}, event);
+        }
+    CHECK(hits > 0);
+    auto file = terrain_edits_codec::decode(
+        terrain_edits_codec::encode(*edits.snapshot()));
+    SurfaceSampler cut(world, assets, nullptr,
+                       std::make_shared<EditMap>(file.columns));
+    for (int z = 256; z < 272; ++z)
+        for (int x = 256; x < 272; ++x)
+            if (sampler.grassHeight(x, z) > 0)
+                CHECK(cut.grassHeight(x, z) < sampler.grassHeight(x, z));
+    auto mesh =
+        TerrainLod::build({256, 256, 1}, sampler, std::atomic_bool{false});
+    CHECK(std::ranges::any_of(mesh.vertices, [](auto& v) { return v.u < -2; }));
+}

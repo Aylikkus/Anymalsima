@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "items/ground_cover.hpp"
+#include "world/flora/grass.hpp"
 #include "world/generation/features/ice_profile.hpp"
 #include "world/generation/ground_cover_climate.hpp"
 #include "world/generation/location_generator.hpp"
@@ -322,11 +323,64 @@ const ColumnEdit* SurfaceSampler::editAt(int x, int z) {
     return lastEdit;
 }
 
+float SurfaceSampler::grassHeight(int x, int z) {
+    canonicalColumn(x, z);
+    if (!grassRules) grassRules = std::make_shared<FloraSpeciesTable>(assets);
+    if (grassRules->grass().empty()) return 0;
+    const auto c = column(x, z);
+    if (c.surfaceY < 0 || c.snowTop || c.glacier || c.water.wet() ||
+        c.roofUnderY >= 0)
+        return 0;
+    const auto* event = edits ? edits->grassAt({x, c.surfaceY, z}) : nullptr;
+    if (event && event->state == grass::State::Cleared) return 0;
+    Tile tile{};
+    if (c.soil.count) tile.block_id = c.soil.layers[0].block_id;
+    tile.setCover(c.soil.cover, c.soil.coverDensity);
+    if (auto* edit = editAt(x, z)) {
+        int i = ColumnEdit::index(x % 16, z % 16);
+        if (!event && (tile.block_id != edit->groundBlock[i] ||
+                       generatedColumn(x, z).surfaceY != c.surfaceY ||
+                       generatedColumn(x, z).groundShape != c.groundShape))
+            return 0;
+        tile.block_id = edit->groundBlock[i];
+        for (const auto& [slab, blob] : edit->structure) {
+            if ((slab + 1) * 16 <= c.surfaceY + 1 || !blob) continue;
+            if (localGeometry.size() >= 16) localGeometry.clear();
+            auto& chunk = localGeometry[blob.get()];
+            if (!chunk) {
+                chunk = std::make_unique<Chunk>();
+                chunk_codec::decode(*blob, *chunk);
+            }
+            for (int y = std::max(0, c.surfaceY + 1 - slab * 16); y < 16; ++y)
+                if (chunk->tiles[z % 16][y][x % 16].isSolid()) return 0;
+        }
+    }
+    if (event && event->block == tile.block_id)
+        tile.setCover(event->cover, event->density);
+    auto patch = grass::at(*grassRules, world, x, c.surfaceY, z, tile, event,
+                           edits ? edits->grassDay : 0);
+    if (!patch.rule ||
+        !floraSupportHeight(patch.rule->site, {tile, c.groundShape}, .5f, .5f))
+        return 0;
+    return patch.height * patch.coverage;
+}
+
 CoverTexel SurfaceSampler::cover(int x, int z) {
     // Any settled snow hides the ground cover, including a centimetre layer
     // that the LOD draws at the ground top rather than as a raised block.
     if (packTop(x, z) > height(x, z) + .005f) return {};
     const auto column = generatedColumn(x, z);
+    if (edits && !edits->fields.empty()) {
+        int wx = x, wz = z;
+        canonicalColumn(wx, wz);
+        if (auto* e = edits->grassAt({wx, height(x, z), wz})) {
+            if (e->state == grass::State::Cleared) return {};
+            auto soil = column.soil;
+            soil.cover = e->cover;
+            soil.coverDensity = e->density;
+            return generatedCover(x, z, soil);
+        }
+    }
     if (const auto* edit = editAt(x, z)) {
         int wx = x, wz = z;
         canonicalColumn(wx, wz);
