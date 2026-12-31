@@ -109,6 +109,7 @@ class TreeRenderer {
         std::vector<FloraMesh> cpu;
         std::vector<MeshHandle> gpu;
         std::optional<std::future<std::vector<FloraMesh>>> job;
+        tree_foliage::Detail detail = tree_foliage::Detail::Near;
         uint64_t lastUsed = 0;
         // Built, possibly empty (a crown with nothing left draws nothing,
         // rather than the tree's previous mesh).

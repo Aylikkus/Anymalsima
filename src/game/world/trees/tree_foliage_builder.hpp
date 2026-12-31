@@ -4,9 +4,9 @@
 #include <utility>
 
 #include "core/assets_api.hpp"
-#include "world/flora/flora_mesh_builder.hpp"
 #include "items/foliage_material.hpp"
 #include "items/tree.hpp"
+#include "world/flora/flora_mesh_builder.hpp"
 #include "world/trees/tree_skeleton.hpp"
 
 // Crown meshes of trees (docs/handoff/trees.md, "Rendering"): everything of
@@ -30,6 +30,18 @@ namespace tree_foliage {
 // DistantCrown is Distant without the prisms, for trees whose block wood is
 // drawn as voxels at distance (landmarks, StructureLod).
 enum class Detail : uint8_t { Near, Far, Distant, DistantCrown, Falling };
+
+// Detail of a standing tree's crown. Block-wood trees keep the distant
+// whole-tree mesh (with bark prisms) until every chunk of their wood is
+// drawn. A near/far crown that was already shown together with its wood
+// keeps its detail while the wood remeshes instead of flickering back to the
+// distant shape.
+inline Detail standingDetail(bool near, bool voxelWood, bool woodPending,
+                             bool nearCrownDrawn, bool withinNearDistance) {
+    if (!near) return voxelWood ? Detail::DistantCrown : Detail::Distant;
+    if (!voxelWood && woodPending && !nearCrownDrawn) return Detail::Distant;
+    return withinNearDistance ? Detail::Near : Detail::Far;
+}
 
 // Growth is drawn in steps of 1/Buckets of the current growth phase: from
 // `start` (0, or the latest regrowth's start: TreeSkeleton::

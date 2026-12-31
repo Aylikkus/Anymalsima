@@ -1005,7 +1005,7 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
              tree_saved_chunks_not_edits tree_flora_avoids_trunks
              tree_landmarks tree_large_landmarks_avoid_sphere_seam
              tree_landmark_preview_requires_a_dry_footing
-             tree_rotation_exact tree_foliage_meshes
+             tree_rotation_exact tree_foliage_meshes tree_detail_handover
              trees_codec_roundtrip tree_cuts_incremental tree_repeated_branch_cuts
              tree_cut_delta_local tree_cut_angled_branch tree_cut_slanted_slit
              tree_cut_relights_below

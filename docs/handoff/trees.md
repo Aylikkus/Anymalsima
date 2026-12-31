@@ -697,10 +697,16 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
 - Wood hand-over: a tree in the detailed chunks keeps its distant mesh (bark
   prisms) until every chunk of its wood bounds is actually drawn
   (`TreeRenderer::setChunkDrawn`; in the game `TerrainLodManager::drawsChunk`
-  plus an uploaded mesh, the same rule as the chunk pass). It used to switch
-  as soon as no chunk was still meshing, while the terrain detail coverage
-  (the preset’s enter radius, with the whole column uploaded) had not yet handed the column to
-  blocks, so big trees such as redwoods vanished for a few frames.
+  plus an uploaded mesh, the same rule as the chunk pass). The near/far crown
+  is built on the pool while the distant mesh stays on screen, so the switch
+  never shows a crown without its wood. It used to switch as soon as no chunk
+  was still meshing, while the terrain detail coverage (the preset’s enter
+  radius, with the whole column uploaded) had not yet handed the column to
+  blocks, so big trees such as redwoods vanished for a few frames. A crown
+  whose near/far detail was already drawn with its wood keeps that detail
+  while the wood remeshes (cuts, lighting, seam rebases); a distant mesh
+  alone does not count as a drawn near crown (`standingDetail`,
+  `tree_detail_handover`).
 
 
 ### Landmark voxel wood at distance (done)

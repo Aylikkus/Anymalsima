@@ -1544,6 +1544,42 @@ TEST(tree_foliage_meshes) {
     CHECK(tree_foliage::bucketAge(tree_foliage::Buckets, 100) == 100);
 }
 
+TEST(tree_detail_handover) {
+    using tree_foliage::Detail;
+    const auto detail = [](bool near, bool voxelWood, bool woodPending,
+                           bool nearCrownDrawn, bool withinNear) {
+        return int(tree_foliage::standingDetail(near, voxelWood, woodPending,
+                                                nearCrownDrawn, withinNear));
+    };
+    // Beyond the detailed chunks every tree uses the distant mesh; only
+    // landmarks with voxel proxies skip the bark prisms.
+    EQUAL(detail(false, false, false, false, true), int(Detail::Distant),
+          "far ordinary tree");
+    EQUAL(detail(false, true, false, false, true), int(Detail::DistantCrown),
+          "far landmark");
+    // A block-wood tree entering the detailed chunks keeps its distant mesh
+    // (with bark prisms) while its wood chunks are not drawn, even when a
+    // distant mesh has already been drawn for it. Dropping it when the near
+    // mesh finished left the crown floating without its trunk.
+    EQUAL(detail(true, false, true, false, true), int(Detail::Distant),
+          "block tree waits for wood");
+    EQUAL(detail(true, false, true, false, false), int(Detail::Distant),
+          "block tree waits for wood at Far range");
+    // A near/far crown already drawn with its wood keeps its detail while
+    // that wood remeshes (cuts, lighting, seam rebases).
+    EQUAL(detail(true, false, true, true, true), int(Detail::Near),
+          "drawn near crown keeps detail");
+    EQUAL(detail(true, false, true, true, false), int(Detail::Far),
+          "drawn far crown keeps detail");
+    EQUAL(detail(true, false, false, false, true), int(Detail::Near),
+          "wood ready");
+    EQUAL(detail(true, false, false, false, false), int(Detail::Far),
+          "wood ready at Far range");
+    // Mesh-only trees have no wood chunks to wait for.
+    EQUAL(detail(true, false, false, false, true), int(Detail::Near),
+          "mesh-only tree");
+}
+
 // ---------------------------------------------------------------------------
 // Growth, overrides and cutting (steps 5 and 6).
 

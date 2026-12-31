@@ -490,6 +490,7 @@ const TreeRenderer::MeshEntry* TreeRenderer::mesh(uint64_t key,
     const auto* rule = table.find(tree.species);
     auto& entry = meshes[key];
     entry.lastUsed = frame;
+    entry.detail = detail;
     if (!rule || !assets.hasStorage<FoliageMaterial>()) return nullptr;
     // Shared shapes are meshed unturned; the instance yaw turns them.
     const auto skeleton = tree.variant >= 0
@@ -674,19 +675,23 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         // Landmarks with distant voxel wood never miss wood: their structure
         // slabs hide only where the chunk is drawn, so they need not wait.
         const bool voxelWood = voxelLandmarks && rule && rule->landmark;
-        // A crown that has already been drawn keeps its detail while its wood
-        // chunk is remeshing (a cut, a stream-in or a seam rebase). Switching
-        // to the distant whole-tree crown for those few frames visibly
-        // changed its shape and shading. The first appearance still waits for
-        // wood through the distant mesh.
-        const bool hasCrown = drawnMesh.contains(tree.key);
-        const auto detail =
-            !near || (!voxelWood && !hasCrown && woodPending(tree))
-                ? (voxelWood && !near ? tree_foliage::Detail::DistantCrown
-                                      : tree_foliage::Detail::Distant)
-            : std::sqrt(ax * ax + az * az) < NearDistance + k.crownRadius * 0.5
-                ? tree_foliage::Detail::Near
-                : tree_foliage::Detail::Far;
+        // A crown that was already drawn together with its wood keeps its
+        // detail while that chunk remeshes (a cut, a lighting remesh or a
+        // seam rebase). A distant mesh (bark prisms, no near wood yet) must
+        // not count: it stays until the real wood is drawn, then the near
+        // crown builds on the pool while the distant mesh is still shown.
+        bool nearCrownDrawn = false;
+        if (const auto last = drawnMesh.find(tree.key);
+            last != drawnMesh.end()) {
+            const auto drawn = meshes.find(last->second);
+            nearCrownDrawn =
+                drawn != meshes.end() &&
+                (drawn->second.detail == tree_foliage::Detail::Near ||
+                 drawn->second.detail == tree_foliage::Detail::Far);
+        }
+        const auto detail = tree_foliage::standingDetail(
+            near, voxelWood, !voxelWood && woodPending(tree), nearCrownDrawn,
+            std::sqrt(ax * ax + az * az) < NearDistance + k.crownRadius * 0.5);
         const bool bare = !k.alive(age);
         const float wither = k.withering(age);
         const int bucket = tree_foliage::bucket(
