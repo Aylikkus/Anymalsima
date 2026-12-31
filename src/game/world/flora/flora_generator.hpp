@@ -60,6 +60,10 @@ struct FloraSpeciesRule {
 void floraPlacementRule(const FloraRules& placement, const IAssets& assets,
                         FloraSpeciesRule& rule);
 
+struct GrassRule {
+    FloraSpeciesRule site;
+    GrassRecipe recipe;
+};
 class FloraSpeciesTable {
    public:
     FloraSpeciesTable() = default;
@@ -72,6 +76,7 @@ class FloraSpeciesTable {
                    ? &rules[size_t(byId[id - 1])]
                    : nullptr;
     }
+    const auto& grass() const { return grassRules; }
     bool empty() const { return rules.empty(); }
     // Large plants within verdict() tiles of a chunk can matter to it (a
     // footprint over it, or companions reaching into it). Deciding one needs
@@ -99,6 +104,7 @@ class FloraSpeciesTable {
     }
 
    private:
+    std::vector<GrassRule> grassRules;
     std::vector<FloraSpeciesRule> rules;
     std::vector<int> byId;
     std::vector<SoilInfo> soilTable;                  // index soil id - 1

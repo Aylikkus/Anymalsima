@@ -114,6 +114,12 @@ FloraSpeciesTable::FloraSpeciesTable(const IAssets& assets) {
         }
         r.spacing = f.footprint.min_spacing_m;
         floraPlacementRule(p, assets, r);
+        if (f.grass) {
+            r.radius = 0;
+            r.large = false;
+            grassRules.push_back({std::move(r), *f.grass});
+            continue;
+        }
         // Saltwater and freshwater placement needs final-water habitat
         // checks, shipped with the soil-quality generator. Older worlds keep
         // their generated plant candidates.
@@ -155,7 +161,8 @@ FloraSpeciesTable::FloraSpeciesTable(const IAssets& assets) {
             const auto it = all.indexByName.find(c.species);
             if (it == all.indexByName.end()) continue;
             const auto& companion = all.items[it->second];
-            if (companion.footprint.tiles) continue;
+            if (f.grass || companion.grass || companion.footprint.tiles)
+                continue;
             rules[size_t(byId[f.id - 1])].companions.push_back(
                 {companion.id, c.radius_m, c.chance});
             maxCompanion = std::max(maxCompanion, int(std::ceil(c.radius_m)));

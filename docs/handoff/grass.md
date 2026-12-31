@@ -339,3 +339,9 @@ Persistent trampling and paths, grazing, fire recovery, seasonal palettes,
 seed heads, weather response and additional species can build on these
 steps. Decide their gameplay and storage rules separately. Ordinary
 shader bending must never silently become permanent damage.
+
+## Implementation notes
+
+2. Grass rules live outside the individual species candidates. The sampler
+uses canonical seeded column fields and accepts finalized cover density.
+The headless sampling case checks terraces, seams, water and saturation.

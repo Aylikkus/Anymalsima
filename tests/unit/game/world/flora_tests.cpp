@@ -1072,3 +1072,45 @@ TEST(flora_rare_species_persists) {
     CHECK(lowest >= 1);
     CHECK(highest <= start + 8);
 }
+
+#include "world/flora/grass.hpp"
+
+TEST(dense_grass_sampling) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto& f = const_cast<Flora&>(assets.getStorage<Flora>().items.front());
+    f.grass.emplace();
+    FloraSpeciesTable table(assets);
+    CHECK(!table.find(f.id));
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto w = meadowWorld(16, 16);
+        w.shape = shape;
+        w.generatorVersion = 94;
+        FloraSite s;
+        s.region = &w.regions.front();
+        s.surfaceY = SEA_LEVEL_Y + 24;
+        s.soil = 1;
+        s.cover = assets.getStorage<GroundCover>()
+                      .get(std::string("ground_covers.meadow_grass"))
+                      .id;
+        s.coverDensity = 15;
+        s.generatorVersion = 94;
+        auto sample = [&](int x, int z, int q) {
+            return grass::sample(table, w, x, z, s, q);
+        };
+        auto patch = sample(15, 16, 50);
+        CHECK(patch.height > 0 && patch.coverage == 1);
+        CHECK(sample(15, 16, 75).height == patch.height);
+        CHECK(sample(15, 16, 100).height == patch.height);
+        CHECK(sample(15, 16, 10).height < patch.height);
+        auto image = w.topology().canonicalTile(-1, 16).canonical;
+        CHECK(sample(-1, 16, 50).seed == sample(image.x, image.z, 50).seed);
+        ++s.surfaceY;
+        CHECK(sample(15, 16, 50).seed != patch.seed);
+        s.submerged = true;
+        CHECK(!sample(15, 16, 50).rule);
+        s.submerged = false;
+        s.coverDensity = 0;
+        CHECK(!sample(15, 16, 50).rule);
+    }
+}
