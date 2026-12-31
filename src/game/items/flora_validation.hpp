@@ -48,6 +48,24 @@ inline void validateFloraReferences(const IAssets& assets) {
         for (const auto& companion : flora.placement.companions)
             if (!storageHas.template operator()<Flora>(companion.species))
                 fail("unknown companion " + companion.species);
+        if (flora.grass) {
+            if (!storageHas.template operator()<FoliageMaterial>(
+                    flora.grass->material))
+                fail("grass.material unknown " + flora.grass->material);
+            for (const auto& other : assets.getStorage<Flora>().items) {
+                if (&other == &flora || !other.grass ||
+                    other.placement.priority != flora.placement.priority)
+                    continue;
+                for (const auto& cover :
+                     other.placement.ground_cover_required) {
+                    const auto& list = flora.placement.ground_cover_required;
+                    if (std::find(list.begin(), list.end(), cover) !=
+                        list.end())
+                        fail("placement.priority conflicts with " + other.name +
+                             " on " + cover);
+                }
+            }
+        }
         for (const auto& part : flora.parts)
             if (!storageHas.template operator()<FoliageMaterial>(part.material))
                 fail("unknown foliage material " + part.material);

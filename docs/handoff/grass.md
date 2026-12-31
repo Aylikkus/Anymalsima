@@ -1,6 +1,8 @@
 # Handoff: dense grass
 
-**Status — planned.** No implementation yet. Work through the numbered
+**Status — in progress.** Generator 94 replaces the previous baseline.
+Older worlds are unsupported by request. Step 1 adds a recipe fixture and
+validates references when flora and world items become available. Work through the numbered
 steps in order. Each checkbox represents a separately testable change.
 Record results and any revised decisions here as each step lands.
 
@@ -56,7 +58,7 @@ Avoid one entity per patch and any per-blade simulation.
 
 ## Implementation steps
 
-### 1. [ ] Define dense grass assets and preserve existing worlds
+### 1. [ ] Define dense grass assets
 
 1. Trace [flora definitions](../../src/game/items/flora.hpp), [JSON loading](../../src/game/items/flora_json.hpp),
    [validation](../../src/game/items/flora_validation.hpp) and the
@@ -71,12 +73,7 @@ Avoid one entity per patch and any per-blade simulation.
    later without requiring a new rendering path. Document the actual
    schema and a working example in [Plants](../modding/plants.md) when it
    ships. All values below are **proposed tuning defaults**.
-4. Keep the existing species ID stable. The [flora save format](../../src/game/world/save/flora_codec.hpp)
-   stores numeric IDs. Plan a versioned switch before changing live assets.
-   A safe first rollout keeps the old tuft recipe and generation for old
-   worlds and enables the new path for new worlds. Preserve load order.
-   If converting old worlds later, handle saved tufts, regenerated chunks
-   and player edits together. Never draw both systems on the same site.
+4. Replace the old meadow tuft in place. Bump the generator version.
 5. Use test fixtures until the new renderer is usable. Switching the live
    recipe early would leave fields bare between steps.
 

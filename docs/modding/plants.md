@@ -524,3 +524,20 @@ can be harvested only in that stage. Item names are not checked yet.
   the ground, and a few `stem` parts as visible twigs.
 - Plants lean toward the hue of the grass they stand in, and darken toward
   the ground at the root, so they blend with the meadow.
+
+### Dense grass
+
+Use `"kind": "dense_grass"` and a `grass` object in a flora entry with
+`placement.ground_cover.required`. Each cover needs a unique priority among
+competing dense species. Ordinary reeds and sedges still use `grass_tuft`.
+The recipe requires a foliage material, cut item and planting item.
+A minimal recipe with the default height curve is
+
+```json
+{
+  "material": "foliage.grass_blade",
+  "item": "core:hay",
+  "seed": "core:grass_seed",
+  "quality": [[0,0.4],[10,0.55],[25,0.8],[40,0.95],[50,1]]
+}
+```

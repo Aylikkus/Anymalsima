@@ -946,7 +946,7 @@ foreach(case soil_data_validation soil_loading_references_capacity
 endforeach()
 
 # Ground cover and flora data (docs/handoff/flora.md).
-foreach(case flora_value_ranges ground_cover_parsing foliage_material_parsing
+foreach(case dense_grass_recipe flora_value_ranges ground_cover_parsing foliage_material_parsing
              flora_species_parsing flora_references_validated
              ground_cover_selection_rules flora_runtime_content)
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})

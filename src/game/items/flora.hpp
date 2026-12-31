@@ -21,6 +21,7 @@ enum class FloraKind : uint8_t {
     Bush,
     Shrub,
     Succulent,
+    DenseGrass,
 };
 
 enum class FloraCollision : uint8_t { None, Soft, Solid };
@@ -166,6 +167,18 @@ struct FloraForage {
     FloraStage stage = FloraStage::Mature;
 };
 
+struct GrassRecipe {
+    ValueRange shortForm{.1f, .3f}, tallForm{.45f, .9f}, yield{1, 5};
+    float tallWeight = .5f, regionScale = 96, patchScale = 13, variation = .2f;
+    std::vector<std::pair<float, float>> quality{
+        {0, .4f}, {10, .55f}, {25, .8f}, {40, .95f}, {50, 1}};
+    float blades = 64, width = .028f, taper = .95f, bend = .18f, lean = .12f;
+    float rootShade = .48f, wind = 1, contact = 1;
+    Color3 tip{1, .98f, .77f};
+    float maturity = 12, recovery = 6, stubble = .04f, minimum = .55f;
+    std::string material, item, seed;
+};
+
 struct Flora {
     static constexpr const std::string TypeName = "flora";
     static inline uint8_t counter = 0;
@@ -173,6 +186,7 @@ struct Flora {
     uint8_t id = 0;
     std::string name;
     FloraKind kind = FloraKind::Herb;
+    std::optional<GrassRecipe> grass;
     FloraFootprint footprint;
     FloraRules placement;
     FloraGrowth growth;
@@ -225,6 +239,61 @@ inline float number(const Json& j, const char* key, float fallback, float lo,
     return value;
 }
 
+inline GrassRecipe grassRecipe(const Json& j) {
+    known(j, "grass",
+          {"short_m",       "tall_m",        "tall_weight", "region_m",
+           "patch_m",       "variation",     "quality",     "blades",
+           "width_m",       "taper",         "bend",        "lean",
+           "root_shade",    "wind",          "contact",     "tip",
+           "maturity_days", "recovery_days", "stubble_m",   "minimum_growth",
+           "material",      "item",          "seed",        "yield"});
+    GrassRecipe g;
+    g.material = name(j, "material");
+    g.item = name(j, "item");
+    g.seed = name(j, "seed");
+    range(j, "short_m", g.shortForm, .04f, 1);
+    range(j, "tall_m", g.tallForm, g.shortForm.max, 1);
+    if (g.tallForm.min < g.shortForm.max) fail("tall_m", "forms overlap");
+    range(j, "yield", g.yield, 1, 1024);
+    if (std::floor(g.yield.min) != g.yield.min ||
+        std::floor(g.yield.max) != g.yield.max)
+        fail("yield", "expected whole items");
+    if (j.contains("tip")) g.tip = color(j.at("tip"), "tip");
+    if (j.contains("quality")) {
+        const auto& curve = j.at("quality");
+        if (!curve.is_array() || curve.empty())
+            fail("quality", "expected ordered points");
+        g.quality.clear();
+        for (const auto& point : curve) {
+            if (!point.is_array() || point.size() != 2)
+                fail("quality", "expected [rating, multiplier]");
+            float q = finite(point[0], "quality"),
+                  m = finite(point[1], "quality");
+            if (q < 0 || q > 100 || m <= 0 || m > 1 ||
+                (!g.quality.empty() &&
+                 (q <= g.quality.back().first || m < g.quality.back().second)))
+                fail("quality", "invalid or unordered curve");
+            g.quality.emplace_back(q, m);
+        }
+    }
+    g.tallWeight = number(j, "tall_weight", g.tallWeight, 0, 1);
+    g.regionScale = number(j, "region_m", g.regionScale, 2, 512);
+    g.patchScale = number(j, "patch_m", g.patchScale, 1, 128);
+    g.variation = number(j, "variation", g.variation, 0, 1);
+    g.blades = number(j, "blades", g.blades, 1, 128);
+    g.width = number(j, "width_m", g.width, .001f, .2f);
+    g.taper = number(j, "taper", g.taper, 0, 1);
+    g.bend = number(j, "bend", g.bend, 0, 1);
+    g.lean = number(j, "lean", g.lean, 0, 1);
+    g.rootShade = number(j, "root_shade", g.rootShade, 0, 1);
+    g.wind = number(j, "wind", g.wind, 0, 2);
+    g.contact = number(j, "contact", g.contact, 0, 1);
+    g.maturity = number(j, "maturity_days", g.maturity, .01f, 10000);
+    g.recovery = number(j, "recovery_days", g.recovery, .01f, 10000);
+    g.stubble = number(j, "stubble_m", g.stubble, 0, .08f);
+    g.minimum = number(j, "minimum_growth", g.minimum, .01f, 1);
+    return g;
+}
 inline void soilRule(const Json& j, FloraSoilRule& out) {
     known(j, "soils", {"names", "fertility", "water_retention"});
     out.names = names(j, "names");
@@ -401,13 +470,14 @@ inline void from_json(const Json& j, Flora& f) {
     using namespace flora_json;
     known(j, "flora",
           {"name", "kind", "footprint", "placement", "growth", "parts",
-           "forage"});
+           "forage", "grass"});
     f.name = name(j, "name");
     try {
         if (!j.contains("kind")) fail("kind", "missing plant kind");
         f.kind = keyword(j.at("kind"), "kind",
-                         std::array<std::pair<std::string_view, FloraKind>, 7>{
-                             {{"grass_tuft", FloraKind::GrassTuft},
+                         std::array<std::pair<std::string_view, FloraKind>, 8>{
+                             {{"dense_grass", FloraKind::DenseGrass},
+                              {"grass_tuft", FloraKind::GrassTuft},
                               {"flower", FloraKind::Flower},
                               {"fern", FloraKind::Fern},
                               {"herb", FloraKind::Herb},
@@ -450,6 +520,13 @@ inline void from_json(const Json& j, Flora& f) {
         if (!j.contains("placement")) fail("placement", "missing placement");
         placement(j.at("placement"), f.placement);
 
+        if (f.kind == FloraKind::DenseGrass) {
+            if (!j.contains("grass")) fail("grass", "missing recipe");
+            if (f.placement.ground_cover_required.empty())
+                fail("ground_cover.required", "missing grass covers");
+            f.grass = grassRecipe(j.at("grass"));
+        } else if (j.contains("grass"))
+            fail("grass", "requires dense_grass");
         if (j.contains("growth")) {
             const auto& g = j.at("growth");
             known(g, "growth",
@@ -491,6 +568,7 @@ inline void from_json(const Json& j, Flora& f) {
                           f.growth.regrow_after_harvest_days, 0, 100000);
         }
 
+        if (f.grass && !j.contains("parts")) return;
         if (!j.contains("parts") || !j.at("parts").is_array() ||
             j.at("parts").empty())
             fail("parts", "expected at least one part");

@@ -226,6 +226,7 @@ struct WorldMeta : ISerializable {
     // earlier family and removes any intersecting later family whole, along
     // with local-relief compositions that touch an admitted landform.
     static constexpr int LandformExclusionVersion = 93;
+    static constexpr int DenseGrassVersion = 94;
     static constexpr int TorusGeneratorVersion = LandformExclusionVersion;
     static constexpr int GeneratorVersion = LandformExclusionVersion;
     // First generator that selects natural surface shapes. Kept separate from

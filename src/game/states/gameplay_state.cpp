@@ -644,6 +644,14 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     blockLight->watch(*editor);
     worldItems = std::make_unique<anym::placeables::WorldItems>(
         this->slot, this->world->topology());
+    for (const auto& species : context.assets->getStorage<Flora>().items) {
+        if (!species.grass) continue;
+        const auto& recipe = *species.grass;
+        for (const auto& key : {recipe.item, recipe.seed})
+            if (!worldItems->definitions.find(key))
+                throw std::runtime_error("flora/flora.json " + species.name +
+                                         " grass.item or seed missing " + key);
+    }
     itemPresentation = std::make_unique<anym::placeables::ItemPresentation>(
         *context.renderer, *chunkManager, *blockLight, *skyMap);
     worldItems->publish(*chunkManager, *lightSources, lightRenderer->shadows());

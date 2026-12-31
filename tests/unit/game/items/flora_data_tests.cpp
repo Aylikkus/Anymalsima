@@ -392,3 +392,20 @@ TEST(flora_runtime_content) {
     EQUAL(int(GroundCoverGenerator::select(hot, sand, assets, 3).cover_id), 0,
           "unsuitable topsoil remains bare");
 }
+
+TEST(dense_grass_recipe) {
+    auto j = bushJson();
+    j["kind"] = "dense_grass";
+    j["grass"] = {{"item", "core:hay"},
+                  {"seed", "core:grass_seed"},
+                  {"material", "foliage.leaf"}};
+    auto f = j.get<Flora>();
+    CHECK(f.grass && f.grass->tallForm.max == .9f && !f.parts.empty());
+    for (auto bad :
+         {Json{{"yield", {3, 2}}}, Json{{"wind", 1e30}},
+          Json{{"quality", {{20, .7}, {10, .8}}}}, Json{{"seed", ""}}}) {
+        auto copy = j;
+        copy["grass"].update(bad);
+        test::expectThrows([&] { (void)copy.get<Flora>(); }, "invalid grass");
+    }
+}
