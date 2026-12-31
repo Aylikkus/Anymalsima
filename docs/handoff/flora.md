@@ -13,11 +13,10 @@ plan (`docs/handoff/trees.md`) that reuses the plant pipeline described here.
 
 ## Why
 
-Generated terrain is bare: soils, rocks and water only. Grass and forage are
-the next step toward a living world. The style target is Ragnarok Online:
-grass is *painted into the ground* rather than modelled blade by blade, while
-bushes and plants are dense, painted, volumetric clumps whose colours blend
-with the ground around them.
+Meadow and steppe now combine painted cover with [dense grass](grass.md).
+One patch per supporting cell supplies both short and tall blades. The
+individual plant path still handles reeds, sedges, bushes and flowers.
+The generation and timing figures below describe the original rollout.
 
 ## Decisions (answers to the open questions)
 
@@ -93,7 +92,8 @@ with the ground around them.
 | Layer | Examples | Storage | Rendering |
 | --- | --- | --- | --- |
 | **Ground cover** | grass, moss, lichen, leaf litter, alpine turf | Per tile: `cover` id + `coverState` on the *solid* tile whose faces show it | Overlay in `block.frag`: top face, hanging side fringe, noise-dithered density edges |
-| **Plants** | tall grass, flowers, ferns, herbs, forage, bushes | Per chunk: list of `FloraInstance` anchored on a supporting tile | New instanced `foliage` program, procedural meshes, alpha cutout |
+| **Dense grass** | meadow, steppe | Natural cover plus sparse GRAS events | Instanced blades, clusters and terrain canopy |
+| **Plants** | reeds, sedges, flowers, ferns, herbs, forage, bushes | Per chunk: list of `FloraInstance` anchored on a supporting tile | New instanced `foliage` program, procedural meshes, alpha cutout |
 | **Placeables** (separate plan) | tables, beds, torches | Shares anchor / footprint / occupancy / persistence core | glTF meshes; EnTT entities for stateful objects |
 
 ## 2. Ground cover

@@ -1,10 +1,8 @@
 # Handoff: dense grass
 
-**Status — in progress.** Generator 94 replaces the previous baseline.
-Older worlds are unsupported by request. Step 1 adds a recipe fixture and
-validates references when flora and world items become available. Work through the numbered
-steps in order. Each checkbox represents a separately testable change.
-Record results and any revised decisions here as each step lands.
+**Generator 94 requires a new world.** The nine steps are implemented.
+The checkboxes track validation. See the measurements and remaining manual
+checks below, and [Plants](../modding/plants.md) for the shipped recipe.
 
 ## Target
 
@@ -27,8 +25,8 @@ Keep the painted layer as the base of the field.
 | Existing system | What to reuse or change |
 | --- | --- |
 | [Ground covers](../../assets/data/ground_covers/ground_covers.json) and [tile storage](../../src/game/world/tile.hpp) | Meadow and steppe already select soil, climate, tint and material. Keep the cover ID and 0–15 density. Leave tundra moss alone. |
-| [Soil quality](../../src/game/world/generation/soil_quality.cpp) | Base density saturates at quality 50. Growth speed increases from 1× at 50 to 1.5× at 100. Preserve both rules and the legacy generator behaviour. |
-| [Flora assets](../../assets/data/flora/flora.json) | The current grass tuft requests 40–90 plants per 100 m², lengths of 0.25–0.5 m and individual lifecycles. It has no forage yield. Reed and sedge also use the grass_tuft kind. |
+| [Soil quality](../../src/game/world/generation/soil_quality.cpp) | Base density saturates at quality 50. Growth speed increases from 1× at 50 to 1.5× at 100. Preserve both rules. |
+| [Flora assets](../../assets/data/flora/flora.json) | The former grass tuft requested 40–90 plants per 100 m², lengths of 0.25–0.5 m and individual lifecycles. It had no forage yield. Reed and sedge also use the grass_tuft kind. |
 | [Mesh builder](../../src/game/world/flora/flora_mesh_builder.cpp) and [renderer](../../src/game/world/flora/flora_renderer.hpp) | The tuft recipe produces 2–4 crossed cards, with width derived from length. Each visible plant uses 80 bytes of instance data and tufts fade out around 55 m. Keep this path for ordinary plants. |
 | [Flora simulation](../../src/game/world/flora/flora_simulation.cpp) | Reuse world time, environmental checks and forage results. Coordinate with loaded cover regrowth and ordinary plant harvest. |
 | [Surface sampler](../../src/game/world/generation/surface_sampler.cpp) and [terrain LOD](../../src/game/world/lod/terrain_lod.cpp) | Distant cover comes from generated columns with snow and terrain edit checks. It carries material, density and tint. A cut on otherwise unchanged soil needs an additional source of information. |
@@ -58,7 +56,7 @@ Avoid one entity per patch and any per-blade simulation.
 
 ## Implementation steps
 
-### 1. [ ] Define dense grass assets
+### 1. [x] Define dense grass assets
 
 1. Trace [flora definitions](../../src/game/items/flora.hpp), [JSON loading](../../src/game/items/flora_json.hpp),
    [validation](../../src/game/items/flora_validation.hpp) and the
@@ -86,10 +84,10 @@ Avoid one entity per patch and any per-blade simulation.
 | Growth | Maturity time, recovery time, cut height of 0.03–0.08 m, viable conditions |
 | Harvest and seed | Minimum growth, item and yield ranges, seed or planting item, permitted supports |
 
-**Done when** valid fixtures load, malformed recipes fail clearly, old
-species IDs still resolve, and ordinary flora plus old-world fixtures pass.
+**Done when** valid fixtures load, malformed recipes fail clearly and ordinary
+flora fixtures pass. Generator 94 rejects earlier worlds.
 
-### 2. [ ] Sample a meadow without creating plant instances
+### 2. [x] Sample a meadow without creating plant instances
 
 1. Build a deterministic sampler beside the flora generator. Accept an
    immutable description of the site so live tiles and distant generated
@@ -143,7 +141,7 @@ instances and two supports at different heights resolve independently.
    while their source revision is current. Bound uploads per frame and
    retire replaced GPU resources safely.
 6. Enable the versioned asset switch from step 1. Verify the previous
-   tuft is absent from new meadows and legacy worlds still render it.
+   tuft is absent from new meadows and that reeds and sedges still draw.
 
 **Done when** screenshots show continuous short and tall grass from eye
 level and overhead. Walk across a ramp, a partial tile, a cliff edge and
@@ -224,10 +222,10 @@ bodies overlap. Test a herd and actors on separate levels when available.
 with measured costs for each preset. The same gameplay queries agree on
 all presets. The remaining transition to distant terrain is step 8.
 
-### 6. [ ] Persist exceptions and resolve growth off-screen
+### 6. [x] Persist exceptions and resolve growth off-screen
 
-1. Add a versioned optional chunk section following the existing
-   [region storage](../../src/game/world/save/region_store.hpp) conventions.
+1. Add a versioned optional section to the terrain edit index, grouped
+   by chunk column.
    Key records by local supporting cell including Y. Validate bounds,
    duplicates, species references, state and dates. An absent section
    means no exceptions. Keep ordinary plant data separate.
@@ -250,7 +248,7 @@ cut, cleared and planted fields, including stacked surfaces and a chunk
 edge. Compare continuous time with unload, advance and reload. Confirm
 that stale data cannot resurrect grass on replaced soil.
 
-### 7. [ ] Make cutting, uprooting and sowing playable
+### 7. [x] Make cutting, uprooting and sowing playable
 
 1. Target the supporting tile using the existing interaction tools. Make
    grass actions explicit so cutting grass beside a herb does not harvest
@@ -342,6 +340,11 @@ shader bending must never silently become permanent damage.
 
 ## Implementation notes
 
+1. The shipped meadow and steppe recipe uses short blades of 0.18–0.34 m,
+tall blades of 0.68–1 m, tall weight 0.69 and width 0.044 m. The local
+cover tint and its spatial noise colour the blades. Tip colour, light
+variation and tilt fade toward the ground response with projected size.
+
 2. Grass rules live outside the individual species candidates. The sampler
 uses canonical seeded column fields and accepts finalized cover density.
 The headless sampling case checks terraces, seams, water and saturation.
@@ -354,9 +357,10 @@ items temporarily reuse firewood and berry models. SPIR-V generation passed.
 
 4. The Walk probe supplies a signed camera-relative cylinder. Pressure fades
 over 10–15 m. The vertex shader compiles with pinned roots and no simulation
-writes. Walking and bridge checks remain visual tests.
+writes. Frozen Low captures show the probe parting the field.
+Walking and bridge checks remain visual tests.
 
-5. Layouts use nested 64/16/4 roots at full coverage with 3/2/1 segments.
+5. Layouts use nested 128/32/8 roots at full coverage with 3/2/1 segments.
 Complementary foliage dither overlaps bands ending at 18, 50 and 120 m
 on High. Medium scales these by 0.875 and Low by 0.75. The renderer counts
 transient bytes and submitted triangles. Timing follows in step 9.
@@ -375,7 +379,46 @@ inventory shows its contents in the same panel. The action test exercises
 double cutting, recovery, seed accounting and a failed sow.
 
 8. The distant terrain sampler reads the same immutable grass events and
-growth day. Extra top triangles carry their canopy lift in negative U.
+growth day. The first extra-triangle implementation exceeded the Low memory budget.
+The final version stores lift in tangent Z of existing terrain vertices.
 Terrain detail masks, wind and fog are handled in the terrain shader.
 Spacing above eight metres falls back to painted cover. The LOD case
 compares a generated column with its live tiles and a reloaded cut field.
+
+
+9. [Meadow](../../screenshots/grass-meadow.png) and
+[cut strip](../../screenshots/grass-cut.png) use the Low route in
+[the capture guide](../../tests/LOD.md). The test fixes local noon at
+(6144.5, 6144.5), 1.6 m above the surface. The machine used a Ryzen 7
+3700X and Vulkan device 1002:73ff. These are the last 120 frames before
+the standing capture during density tuning, before the final tint pass.
+Frame times include streaming and concurrent workloads. Use the counts
+for comparisons across presets. Times are milliseconds.
+
+| Variant | Frame median / p95 | GPU median | Foliage CPU at capture | Instance bytes | Grass triangles | Foliage draws | Terrain MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Low, 64 blades | 5.31 / 6.49 | 2.33 | 0.93 | 657664 | 460408 | 184 | 49.9 |
+| Low, 128 | 5.31 / 6.85 | 2.13 | 0.88 | 657664 | 920816 | 184 | 49.9 |
+| Medium, 128 | 14.46 / 29.20 | 4.52 | 1.76 | 903104 | 1190384 | 206 | 96.9 |
+| High, 128 | 27.11 / 75.00 | 4.87 | 2.66 | 1120704 | 1451520 | 214 | 137.7 |
+| Low, off | 7.65 / 11.54 | 0.68 | 0.20 | 0 | 0 | 56 | 49.9 |
+| Low, short | 6.89 / 10.06 | 1.49 | 0.80 | 657664 | 920816 | 184 | 49.9 |
+| Low, tall | 21.58 / 42.91 | 2.43 | 0.83 | 657664 | 920816 | 184 | 49.9 |
+
+Cutting and encoding 4,096 patches took 41 ms and 3,761 bytes. For 16,269
+patches the same benchmark took 271 ms and 18,960 bytes. These are bulk
+edits. Untouched fields need no grass events.
+
+The streaming regression forces repeated lighting changes and a 32 m
+out-and-back crossing. The renderer refreshes up to 24 visible chunks
+per frame, drawing the previous snapshots until replaced. Unloading a
+chunk still removes its snapshot immediately. The final Low run with the
+probe and lighting stress passed at 6.04 ms median frame time, 7.49 ms
+p95 and 4.79 ms median GPU time for the standing capture. It submitted
+657,664 grass bytes and 920,816 triangles. Peak terrain residency across
+the route was 63.96 MiB.
+
+The scripted route covers flat grass, contact, a simulated cut and retreat.
+Headless tests cover support geometry, seams, growth and serialization.
+Manual ramp, cliff and bridge traversal, a full game restart on a harvested
+ridge and GPU overdraw profiling remain unverified.
