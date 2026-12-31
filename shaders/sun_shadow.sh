@@ -4,7 +4,8 @@ SAMPLER2DSHADOW(u_sun_near, 11);
 SAMPLER2DSHADOW(u_sun_middle, 12);
 SAMPLER2DSHADOW(u_sun_far, 13);
 uniform vec4 u_sun_rows[9];
-uniform vec4 u_sun_info; // inverse resolution, local elevation sine, cloud cover
+// Inverse resolution, local elevation sine, cloud cover, disc radius.
+uniform vec4 u_sun_info;
 
 vec3 sunCoordinates(vec3 position, vec3 normal, vec4 x, vec4 y, vec4 z)
 {
@@ -19,7 +20,7 @@ vec3 sunCoordinates(vec3 position, vec3 normal, vec4 x, vec4 y, vec4 z)
 float sunVisibility(vec3 position, vec3 normal)
 {
     float d = length(position);
-    if (u_sun_info.y <= 0.0 || d >= 504.0) return 1.0;
+    if (u_sun_info.y <= -u_sun_info.w || d >= 504.0) return 1.0;
     float visibility = 1.0;
     if (d > 102.0) {
         vec3 uv = sunCoordinates(position, normal, u_sun_rows[6],
@@ -38,5 +39,9 @@ float sunVisibility(vec3 position, vec3 normal)
         visibility = mix(shadow2D(u_sun_near, uv), visibility,
                          smoothstep(25.0, 31.0, d));
     }
-    return mix(1.0, visibility, smoothstep(0.0, 0.11, u_sun_info.y));
+    // Direct light already fades with the visible disc. Only ease out
+    // the final sliver before the camera-local maps switch off, since
+    // another time zone can still see daylight.
+    return mix(1.0, visibility,
+               smoothstep(-u_sun_info.w, -0.5 * u_sun_info.w, u_sun_info.y));
 }

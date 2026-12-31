@@ -62,15 +62,24 @@ void SunShadows::render(RenderTarget& target,
     const auto& s = sky.localSun[3] > .5f ? sky.localSun : sky.sun;
     const float cloud =
         std::clamp(std::max(sky.weather[0], sky.weather[1]), 0.f, 1.f);
-    info.setVec4({1.f / resolution, s[1], cloud, 0});
-    if (s[1] <= 0) return;
+    // Keep casting until the last visible part of the disc sets. The
+    // centre can already be below the horizon (terrain_sky.frag).
+    constexpr float disc = .04f;
+    info.setVec4({1.f / resolution, s[1], cloud, disc});
+    if (s[1] <= -disc) return;
+
+    // Follow the upper part of the disc at grazing angles so the rays
+    // still reach the ground. Blend back to its centre above the horizon.
+    const float t = std::clamp(s[1] / (2 * disc), 0.f, 1.f);
+    const float elevation = s[1] + disc * (1.f - t) * (1.f - t);
+    const auto light = bx::normalize(bx::Vec3{s[0], elevation, s[2]});
     float view[16];
     // Rotate +Z along the shortest arc taking +Y to the sun. This
     // tangent is continuous across the entire daylight hemisphere,
     // including the zenith where a fixed world-up vector degenerates.
-    const float k = s[2] / (1.f + s[1]);
-    const bx::Vec3 up{-s[0] * k, -s[2], 1.f - s[2] * k};
-    bx::mtxLookAt(view, {0, 0, 0}, {-s[0], -s[1], -s[2]}, up);
+    const float k = light.z / (1.f + light.y);
+    const bx::Vec3 up{-light.x * k, -light.z, 1.f - light.z * k};
+    bx::mtxLookAt(view, {0, 0, 0}, {-light.x, -light.y, -light.z}, up);
     grid.advance(eye, view, 2.0 * Radii[maps.size() - 1] / resolution);
     const auto* caps = bgfx::getCaps();
     float data[36];

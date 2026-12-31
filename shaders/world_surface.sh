@@ -202,7 +202,8 @@ vec3 surfaceSunDirection()
 }
 float surfaceDirectSun(vec3 sun)
 {
-    return smoothstep(-0.03, 0.16, sun.y);
+    float disc = u_sun_info.w > 0.0 ? u_sun_info.w : 0.04;
+    return smoothstep(-disc, disc, sun.y);
 }
 
 // Continuous local daylight for the surrounding sky term. A time-zone planet
@@ -462,8 +463,14 @@ vec3 surfaceSunLight(vec3 geometric, float exposure, vec2 sky, vec3 sun,
     float clear = 1.0 - smoothstep(0.18, 0.96, u_sun_info.z);
     float beam = mix(0.08, 1.0, clear) * visibility;
     vec3 ambient = shade * (1.0 - direct * mix(0.02, 0.25, clear));
-    vec3 voxel = mix(ambient, ramp * vec3(1.13, 1.09, 1.04),
-                     direct * beam) * exposure;
+    // The low sun falls below the first facing band on level ground.
+    // Give those exposed surfaces a warm rim of direct light while
+    // retaining the cool diffuse sky in the shadow.
+    float lowSun = 1.0 - smoothstep(0.04, 0.24, sun.y);
+    float grazing = smoothstep(-0.08, 0.04, facing);
+    vec3 sunlit = ramp * vec3(1.13, 1.09, 1.04);
+    sunlit += vec3(0.43, 0.20, 0.02) * lowSun * grazing;
+    vec3 voxel = mix(ambient, sunlit, direct * beam) * exposure;
     vec3 fill = shade * (sqrt(sky.y) * outdoor);
     return max(voxel, fill) * day;
 }

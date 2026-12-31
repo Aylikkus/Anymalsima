@@ -171,6 +171,16 @@ SMOKE_SUN=.305 SMOKE_FOREST=tropical SMOKE_CAMERA="6144 6144 1.20 0.16 0 10" \
 SMOKE_SUN=.62 build/tests/lod_render_smoke /tmp/tower 2000 structure
 ```
 
+For sunset, check the same view at 0.746, 0.750 and 0.758. Long trunk
+shadows should still be visible when the sun is halfway below the horizon
+at 0.750. Once the disc has set, only the diffuse sky should light the grass.
+
+```bash
+SMOKE_FREEZE_ANIM=1 SMOKE_SUN=.746 SMOKE_FOREST=tropical \
+  SMOKE_CAMERA="6144 6144 -1.56 -0.22 0 4" \
+  build/tests/lod_render_smoke /tmp/sunset 1500 handover
+```
+
 Add `SMOKE_SUN_PAIR=1` to the palms command to freeze wind and water
 and save two consecutive captures. The second advances the sun by one
 60 Hz frame at normal game speed. Compare `/tmp/palms_before.ppm` with
