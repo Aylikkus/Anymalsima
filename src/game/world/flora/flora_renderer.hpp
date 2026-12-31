@@ -61,6 +61,11 @@ class FloraRenderer {
         blockLight = light;
     }
 
+    void setGrassQuality(int level) {
+        grassScale = std::clamp(level, 0, 2) * .125f + .75f;
+    }
+    size_t grassBytes() const { return uploaded; }
+    size_t grassTriangles() const { return triangles; }
     size_t drawnPlants() const { return drawn; }
     size_t drawCalls() const { return calls; }
     size_t meshCount() const { return meshes.size(); }
@@ -117,6 +122,8 @@ class FloraRenderer {
     Signal<uint64_t>::Connection skyConnection;
     uint64_t skyOcclusionVersion = 0;
     const BlockLightPropagator* blockLight = nullptr;
+    float grassScale = 1;
+    size_t uploaded = 0, triangles = 0;
     size_t drawn = 0, calls = 0;
     double cpuMs = 0;
 };

@@ -355,3 +355,8 @@ items temporarily reuse firewood and berry models. SPIR-V generation passed.
 4. The Walk probe supplies a signed camera-relative cylinder. Pressure fades
 over 10–15 m. The vertex shader compiles with pinned roots and no simulation
 writes. Walking and bridge checks remain visual tests.
+
+5. Layouts use nested 64/16/4 roots at full coverage with 3/2/1 segments.
+Complementary foliage dither overlaps bands ending at 18, 50 and 120 m
+on High. Medium scales these by 0.875 and Low by 0.75. The renderer counts
+transient bytes and submitted triangles. Timing follows in step 9.

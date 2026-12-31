@@ -15,8 +15,11 @@ inline FloraMesh mesh(const IAssets& assets, uint32_t key) {
     FloraSpeciesRule support;
     support.maxSlope = species.placement.max_slope;
     FloraMesh out;
-    const int count = int(g.blades);
-    int segments = 3;
+    const int band = (key >> 24) & 3;
+    const int count = std::max(1, int(g.blades) / (band == 0   ? 1
+                                                   : band == 1 ? 4
+                                                               : 16));
+    const int segments = 3 - band;
     for (int i = 0; i < count; ++i) {
         auto roll = [&](int salt) {
             return float(SoilGenerator::unit(i, (key >> 8) & 255, salt));
@@ -28,7 +31,9 @@ inline FloraMesh mesh(const IAssets& assets, uint32_t key) {
         for (int j = 0; j <= segments; ++j) {
             float t = float(j) / segments;
             float width =
-                g.width * (.38f + .26f * roll(32)) * (1 - g.taper * t);
+                (band == 2 ? .34f : g.width * (band == 1 ? 2.4f : 1.f)) *
+                (.38f + .26f * roll(32)) *
+                (1 - (band == 2 ? .28f : g.taper) * t);
             float shade =
                 std::lerp(g.rootShade, 1.f, t) * (.86f + .14f * roll(64));
             auto channel = [&](float base, float tip) {
@@ -41,8 +46,8 @@ inline FloraMesh mesh(const IAssets& assets, uint32_t key) {
             for (float side : {0.f, 1.f})
                 out.vertices.push_back(
                     {x - .5f, *root, z - .5f, std::cos(a), length, std::sin(a),
-                     side, 1 - t, -1, t, width, g.lean, g.bend,
-                     (i + .5f) / count, color.packed(),
+                     side, 1 - t, band == 2 ? float(mat.id - 1) : -1.f, t,
+                     width, g.lean, g.bend, (i + .5f) / count, color.packed(),
                      Color3{mat.translucency, g.wind * .5f, g.contact}
                          .packed()});
             if (j)

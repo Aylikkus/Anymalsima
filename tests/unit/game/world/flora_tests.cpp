@@ -1074,7 +1074,7 @@ TEST(flora_rare_species_persists) {
     CHECK(highest <= start + 8);
 }
 
-#include "world/flora/grass.hpp"
+#include "world/flora/grass_mesh.hpp"
 
 TEST(dense_grass_sampling) {
     test::FloraAssets assets;
@@ -1112,5 +1112,24 @@ TEST(dense_grass_sampling) {
         s.submerged = false;
         s.coverDensity = 0;
         CHECK(!sample(15, 16, 50).rule);
+    }
+}
+
+TEST(dense_grass_mesh) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto key = grass::MeshFlag | (1u << 16) |
+               TileShape::make(TileShapeProfile::Ramp).code();
+    auto near = grass::mesh(assets, key);
+    CHECK(!near.empty());
+    for (unsigned band : {1, 2}) {
+        auto mesh = grass::mesh(assets, key | (band << 24));
+        CHECK(!mesh.empty() && mesh.indices.size() < near.indices.size());
+        for (size_t i = 0; i < mesh.vertices.size(); i += 2 * (4 - band)) {
+            auto& v = mesh.vertices[i];
+            auto& base = near.vertices[i / (2 * (4 - band)) * 8];
+            CHECK(v.x == base.x && v.y == base.y && v.z == base.z && v.y > 0 &&
+                  v.y < 1);
+        }
     }
 }

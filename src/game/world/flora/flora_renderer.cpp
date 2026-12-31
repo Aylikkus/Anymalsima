@@ -252,7 +252,7 @@ void FloraRenderer::rebuildGrass(const ChunkCoord& coord, ChunkPlants& cache) {
                 plant.x = tx + .5;
                 plant.y = ty;
                 plant.z = tz + .5;
-                plant.fade = 18;
+                plant.fade = 120;
                 float data[] = {1,
                                 patch.height,
                                 patch.coverage,
@@ -276,6 +276,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
                            const GroundedProbe* probe) {
     ANYM_PROFILE_ZONE_NAMED("Flora/Render");
     const auto started = std::chrono::steady_clock::now();
+    uploaded = triangles = 0;
     drawn = calls = 0;
     instances.clear();
     // Stages are evaluated per whole day; a new day refreshes every chunk.
@@ -300,7 +301,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
         contact.setVec4({0, 0, 0, 0});
     const WorldWrap wrap = chunks.wrap();
     const int tallest = std::max(1, chunks.floraSpecies().maxHeight());
-    const double reach = FadeEnd + Chunk::SIZE_X;
+    const double reach = 120 + Chunk::SIZE_X;
 
     using PlantDraw = struct {
         const Plant* plant;
@@ -325,6 +326,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             images[key].push_back(image);
         }
     }
+    const float ends[] = {18 * grassScale, 50 * grassScale, 120 * grassScale};
     int rebuilds = ChunkRebuildsPerFrame;
     for (const auto& coord : withPlants) {
         const double canonicalX = double(coord.x) * Chunk::SIZE_X;
@@ -393,6 +395,19 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
                              pz = image.signZ * plant.z + shiftZ - ez;
                 if (px * px + py * py + pz * pz > plant.fade * plant.fade)
                     continue;
+                if (plant.mesh & grass::MeshFlag) {
+                    const float d =
+                        float(std::sqrt(px * px + py * py + pz * pz));
+                    for (unsigned band = 0; band < 3; ++band) {
+                        if (d > ends[band] + 1 ||
+                            (band && d < .8f * ends[band - 1] - 1))
+                            continue;
+                        groups[plant.mesh | (band << 24)].push_back(
+                            {&plant, image.signX, shiftX, image.signZ, shiftZ,
+                             image.rotate});
+                    }
+                    continue;
+                }
                 groups[plant.mesh].push_back({&plant, image.signX, shiftX,
                                               image.signZ, shiftZ,
                                               image.rotate});
@@ -430,7 +445,11 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             // A rotated image turns instanced yaw (data[0] lands at v[3]).
             if (grassDraw) {
                 if (in.rotate) v[3] = -1;
-                v[15] = 0;
+                const int band = (key >> 24) & 3;
+                v[14] = ends[band];
+                v[15] = band ? ends[band - 1] : 0;
+                uploaded += stride;
+                triangles += entry->cpu.indices.size() / 3;
                 continue;
             }
             if (in.rotate) v[3] += 3.14159265358979323846f;

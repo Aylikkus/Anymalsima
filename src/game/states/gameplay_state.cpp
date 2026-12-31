@@ -616,6 +616,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         context.threadPool, quality.chunkRadius);
     // Coloured lamps tint plants and crowns (declared after blockLight).
     floraRenderer->setBlockLight(blockLight.get());
+    floraRenderer->setGrassQuality(detail);
     floraRenderer->setSkyLight(*skyMap);
     treeRenderer->setSkyLight(*skyMap);
     treeRenderer->setBlockLight(blockLight.get());
