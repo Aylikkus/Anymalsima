@@ -22,6 +22,73 @@ vec3 hueShift(vec3 color, float angle)
          + k * dot(k, color) * (1.0 - c);
 }
 
+#ifndef DENSE_GRASS
+// Periodic across the UV seam, continuous along the limb in metres.
+float barkNoise(vec2 uv, float cells, float rate)
+{
+    vec2 p = uv * vec2(cells, rate);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 x = mod(floor(p.x) + vec2(0.0, 1.0), cells);
+    float y = floor(p.y);
+    float a = surfaceCoverHash(vec3(x.x, y, cells));
+    float b = surfaceCoverHash(vec3(x.y, y, cells));
+    float c = surfaceCoverHash(vec3(x.x, y + 1.0, cells));
+    float d = surfaceCoverHash(vec3(x.y, y + 1.0, cells));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Match TreeRenderer::NearDistance. Fade before switching to strips.
+const float barkRange = 40.0;
+// Palm frond scars wrap around the stem. Space them along its length
+// in metres so the bands stay short even on very slender trunks.
+float palmGrain(vec2 uv)
+{
+    float mottling = barkNoise(uv, 9.0, 11.0);
+    float fiber = barkNoise(uv, 52.0, 39.0) - 0.5;
+    float fleck = barkNoise(uv, 125.0, 104.0) - 0.5;
+    float phase = uv.y * 6.5 + 0.48 * barkNoise(uv, 3.0, 3.0)
+                + 0.12 * mottling + 0.055 * fiber;
+    float width = fwidth(phase);
+    float band = fract(phase) - 0.5;
+    float scar = 1.0 - smoothstep(0.025, 0.095 + width, abs(band));
+    float lip = 1.0 - smoothstep(0.0, 0.085 + width, abs(band - 0.10));
+    float rings = 0.24 * lip - (0.28 + 0.21 * mottling) * scar + 0.025;
+    float footprint = fwidth(uv.x);
+    return rings * (1.0 - smoothstep(0.08, 0.35, width))
+         + (mottling - 0.5) * 0.33
+         + fiber * 0.36 * (1.0 - smoothstep(0.008, 0.025, footprint))
+         + fleck * 0.32 * (1.0 - smoothstep(0.003, 0.01, footprint));
+}
+
+float barkGrain(vec2 uv)
+{
+    float bend = barkNoise(uv, 8.0, 2.5);
+    uv.x += 0.035 * bend;
+    float plate = barkNoise(uv, 22.0, 3.0);
+    uv.x += 0.008 * plate;
+    float ridge = barkNoise(uv, 56.0, 6.0);
+
+    // Broken fissures with a lighter lip. Filter fine lines on thin
+    // limbs and grazing silhouettes before they become subpixel.
+    float footprint = fwidth(uv.x);
+    float grain = mix(0.5, barkNoise(uv, 156.0, 18.0),
+                      1.0 - smoothstep(0.003, 0.009, footprint));
+    float fibers = mix(0.5, barkNoise(uv, 384.0, 62.0),
+                       1.0 - smoothstep(0.001, 0.004, footprint));
+    float groove = ridge + 0.28 * (grain - 0.5) + 0.12 * (fibers - 0.5);
+    float edge = clamp(fwidth(groove), 0.012, 0.16);
+    float crack = 1.0 - smoothstep(0.32 - edge, 0.32 + edge, groove);
+    float lip = 1.0 - smoothstep(0.0, 0.065 + edge, abs(groove - 0.37));
+    float broad = (plate - 0.5) * 0.44 * (1.0 - smoothstep(0.02, 0.06, footprint))
+                + (bend - 0.5) * 0.2;
+    float fine = (fibers - 0.5) * 0.32
+               + (smoothstep(0.41, 0.59, grain) - 0.5) * 0.22
+               + 0.23 * lip - 0.42 * crack + 0.06;
+    return broad + fine * (1.0 - smoothstep(0.006, 0.02, footprint));
+}
+#endif
+
 void main()
 {
     // Distance fade: dithered, so plants thin out instead of popping.
@@ -66,6 +133,11 @@ void main()
     color = mix(blade, ground * 0.76, canopy * 0.94);
     vec3 normal = normalize(mix(v_normal, vec3(0.0, 1.0, 0.0), canopy));
 #else
+    if (layer < -1.5 && distanceToEye < barkRange) {
+        vec2 uv = v_uv.xy + vec2(seed, seed * 13.0);
+        float detail = layer < -2.5 ? palmGrain(uv) : barkGrain(uv);
+        color *= 1.0 + detail * (1.0 - smoothstep(0.7 * barkRange, barkRange, distanceToEye));
+    }
     // Lean toward the ground's hue (plants and grass share a hue family),
     // and darken toward the ground colour at the root.
     float luma = dot(color, vec3(0.3, 0.59, 0.11));

@@ -13,8 +13,8 @@
 // a tree that is not wood blocks. Built in tree-local space (anchor point at
 // the origin, the skeleton's frame) as a FloraMesh, so the foliage program
 // draws it instanced like plants:
-//   - bark tubes: two crossed, tapered strips per branch segment thinner
-//     than TreeVoxelRadius (untextured, cylindrical normals, bark palette);
+//   - bark below TreeVoxelRadius. Near trunks and main limbs use tapered
+//     cylinders with procedural bark, twigs and coarser crowns use strips;
 //   - needle and leaf clumps: a few cards around each foliage site with
 //     spherical normals and the material's centre-to-edge gradient;
 //   - fronds: arching, drooping strips (palm leaves), root to tip.
@@ -64,7 +64,7 @@ inline float bucketAge(int bucket, float matureAge, float start = 0) {
     return start + step * (bucket == 0 && start <= 0 ? 0.25f : float(bucket));
 }
 
-// The part of a segment drawn as bark strips at `age` (t from, t to): the
+// The part of a segment drawn as mesh bark at `age` (t from, t to): the
 // visible part thinner than a block. None when blocks or nothing show it.
 std::optional<std::pair<float, float>> tubeSpan(const TreeSkeleton& k,
                                                 const TreeSegment& s,

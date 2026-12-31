@@ -502,8 +502,16 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   crown base too) and may shrink a crown to 5%.
 - `world/trees/tree_foliage_builder.{hpp,cpp}` (`tree_foliage::build`): a
   `FloraMesh` in tree-local space, 16-bit indices (at most 65535
-  vertices): bark tubes (two crossed strips) for branch parts thinner than
-  a block, needle/leaf clumps (3-5 cards, spherical normals, centre-to-edge
+  vertices). Near and falling trees draw non-block trunks and limbs of
+  at least 6 cm starting radius as tapered tubes. Each chain keeps 12 sides
+  from a starting radius of 15 cm, otherwise six. Ring normals and bark
+  coordinates continue through bends. Layer -2 selects bark with vertical
+  grain. Palm trunks use layer -3 for shorter fibres and irregular frond
+  scars spaced about 15 cm apart along the stem. Both patterns wrap once
+  around the tube. Fine lines fade as they shrink on screen, and the whole
+  pattern fades from 28 to 40 m.
+  Thin twigs and Far crowns keep crossed strips. Crowns use
+  needle/leaf clumps (3-5 cards, spherical normals, centre-to-edge
   gradient) at each live foliage site, arching drooping strips for fronds.
   Vertex `height` is the wind weight. `Detail::Far` keeps half the clumps
   (larger, 3 cards) and only main branches, plus any branch carrying a kept

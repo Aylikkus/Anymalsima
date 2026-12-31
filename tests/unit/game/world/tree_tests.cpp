@@ -1460,6 +1460,64 @@ TEST(tree_crown_mesh_never_ahead_of_wood) {
 
 TEST(tree_foliage_meshes) {
     const auto& materials = content().getStorage<FoliageMaterial>();
+    // A tapered trunk with a bend and a flat cut. Both sections must
+    // meet at the same ring, including their normals and grain coordinates.
+    using tree_foliage::Detail;
+    TreeSkeleton trunk;
+    TreeSegment lower;
+    lower.b = {0, 1, 0};
+    lower.r0 = 0.25f;
+    lower.r1 = 0.2f;
+    TreeSegment upper;
+    upper.a = lower.b;
+    upper.b = {0.25f, 2, 0};
+    upper.r0 = lower.r1;
+    upper.r1 = 0.15f;
+    upper.parent = 0;
+    upper.attachT = 1;
+    upper.flags = TreeSegment::CutEnd;
+    trunk.segments = {lower, upper};
+    for (auto detail : {Detail::Near, Detail::Falling, Detail::Far,
+                        Detail::Distant, Detail::DistantCrown}) {
+        const auto mesh = tree_foliage::build(trunk, species("trees.oak"),
+                                              materials, 1, detail, true);
+        CHECK(!mesh.empty());
+        std::vector<FoliageVertex> joint;
+        size_t cap = 0;
+        for (const auto& v : mesh.vertices) {
+            if (v.layer == -2 && v.v == 1) joint.push_back(v);
+            if (v.layer == -1 && v.ny > 0.9f && v.y > 1.5f) ++cap;
+        }
+        if (detail != Detail::Near && detail != Detail::Falling) {
+            CHECK(joint.empty());
+            continue;
+        }
+        CHECK(cap >= 6);
+        CHECK(joint.size() >= 14);
+        for (const auto& v : joint) {
+            CHECK(std::abs(std::hypot(v.x, v.z) - lower.r1) < 1e-5f);
+            CHECK(std::ranges::count_if(joint, [&](const auto& other) {
+                      return v.u == other.u && v.x == other.x &&
+                             v.z == other.z && v.nx == other.nx &&
+                             v.nz == other.nz;
+                  }) == 2);
+        }
+    }
+    // Thin palms use frond scars both standing and after chopping.
+    trunk.segments.front().r0 = 0.12f;
+    trunk.segments.front().r1 = trunk.segments.back().r0 = 0.10f;
+    trunk.segments.back().r1 = 0.08f;
+    for (auto detail : {Detail::Near, Detail::Falling, Detail::Far}) {
+        const auto palm = tree_foliage::build(trunk, species("trees.palm"),
+                                              materials, 1, detail, true);
+        CHECK(!palm.empty());
+        bool scars = false;
+        for (const auto& v : palm.vertices) {
+            CHECK(v.layer != -2);
+            if (v.layer == -3 && v.v > 2) scars = true;
+        }
+        CHECK(scars == (detail != Detail::Far));
+    }
     // A crown as its parts (massive crowns need several 16-bit meshes):
     // every part is a valid mesh; vertices are compared over the whole.
     struct Whole {
@@ -1519,7 +1577,7 @@ TEST(tree_foliage_meshes) {
                                            .front()
                                            .vertices.size()),
               "build is the first part");
-        // Leaves are textured, bark untextured; the wind weight is 0..1.
+        // Bark uses negative layers. Wind weights stay in [0, 1].
         bool leaves = false;
         for (const auto& v : near.vertices) {
             leaves = leaves || v.layer >= 0;

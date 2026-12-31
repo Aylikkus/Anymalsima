@@ -60,7 +60,7 @@ class Builder {
 
     std::vector<FloraMesh> run() {
         markCarriers();
-        if (detail == Detail::Distant || detail == Detail::Falling)
+        if (detail == Detail::Distant)
             prisms();
         else
             tubes();
@@ -162,8 +162,61 @@ class Builder {
         return segment < carries.size() && carries[segment];
     }
 
-    // Branches too thin for blocks, as two crossed strips each.
+    // A chain is emitted in order. Carry its end ring through bends so
+    // neither lighting nor the grain restarts at skeleton joints.
+    struct Ring {
+        TreeVec centre, u, v;
+        float radius, length;
+        int sides;
+
+        TreeVec radial(int i) const {
+            const float angle = 2 * Pi * float(i % sides) / sides;
+            return u * std::cos(angle) + v * std::sin(angle);
+        }
+    };
+    void cylinder(const Ring& a, const Ring& b, const FoliagePalette& palette) {
+        // Negative layers select opaque procedural bark in foliage/shading.sh.
+        const float layerIndex = species.form == TreeForm::Palm ? -3.f : -2.f;
+        const int sides = a.sides;
+        room(2 * (sides + 1));
+        const auto base = uint16_t(mesh.vertices.size());
+        for (int i = 0; i <= sides; ++i) {
+            for (const Ring* ring : {&a, &b}) {
+                const TreeVec n = ring->radial(i);
+                vertex(ring->centre + n * ring->radius, n, float(i) / sides,
+                       ring->length, layerIndex, sway(ring->centre), bark,
+                       palette.base, palette.dry, true);
+            }
+            if (i > 0) {
+                const auto j = uint16_t(base + 2 * i);
+                mesh.indices.insert(
+                    mesh.indices.end(),
+                    {uint16_t(j - 2), j, uint16_t(j + 1), uint16_t(j - 2),
+                     uint16_t(j + 1), uint16_t(j - 1)});
+            }
+        }
+    }
+
+    void cap(const Ring& b, const FoliagePalette& palette, bool bottom) {
+        const int sides = b.sides;
+        room(sides);
+        const TreeVec normal = b.u.cross(b.v) * (bottom ? -1.f : 1.f);
+        const auto top = uint16_t(mesh.vertices.size());
+        for (int i = 0; i < sides; ++i) {
+            vertex(b.centre + b.radial(bottom ? sides - i : i) * b.radius,
+                   normal, 0, 0, -1, sway(b.centre), bark, palette.tip,
+                   palette.dry, true);
+            if (i >= 2)
+                mesh.indices.insert(
+                    mesh.indices.end(),
+                    {top, uint16_t(top + i - 1), uint16_t(top + i)});
+        }
+    }
+
     void tubes() {
+        Ring end{};
+        std::optional<size_t> previous;
+        const bool close = detail == Detail::Near || detail == Detail::Falling;
         const FoliagePalette palette = bark ? bark->palette : FoliagePalette{};
         for (size_t i = 0; i < k.segments.size(); ++i) {
             const auto& s = k.segments[i];
@@ -173,13 +226,48 @@ class Builder {
             const auto [start, visible] = *span;
             const float thin = k.formsWood() ? TreeVoxelRadius : INFINITY;
             const float r0 = std::min(k.radius(s, start, age), thin);
-            if (detail != Detail::Near && (s.order > 1 || r0 < 0.06f) &&
-                !carried(i))
-                continue;
+            if (!close && (s.order > 1 || r0 < 0.06f) && !carried(i)) continue;
             if (r0 < 0.004f) continue;
             const TreeVec a = lerp(s.a, s.b, start),
-                          b = lerp(s.a, s.b, visible);
+                          b = close && visible == 1 ? s.b
+                                                    : lerp(s.a, s.b, visible);
             const TreeVec axis = (b - a).normalized();
+            // Detached snapshots keep the chain order and positions but
+            // drop parent indices. Allow for rounding at the frozen tip.
+            const bool joins =
+                previous && *previous + 1 == i &&
+                s.order == k.segments[*previous].order &&
+                !(k.segments[*previous].flags & TreeSegment::CutEnd) &&
+                (a - end.centre).length() < 1e-5f;
+            // Reserve round wood for trunks and substantial limbs. Fine
+            // twigs and coarser standing details keep the cheap strips.
+            if (close && (joins || s.order == 0 || r0 >= 0.06f)) {
+                const TreeVec u = perpendicular(axis);
+                Ring first{a,
+                           u,
+                           axis.cross(u),
+                           std::max(0.01f, r0),
+                           0,
+                           r0 >= 0.15f ? 12 : 6};
+                if (joins) {
+                    first = end;
+                } else {
+                    if (previous) cap(end, palette, false);
+                    if (s.parent < 0 && s.order == 0) cap(first, palette, true);
+                }
+                const TreeVec cross = axis.cross(first.u);
+                const TreeVec v =
+                    cross.length() > 1e-5f ? cross.normalized() : axis.cross(u);
+                end = {b,
+                       v.cross(axis),
+                       v,
+                       std::max(0.01f, k.radius(s, visible, age)),
+                       first.length + (b - a).length(),
+                       first.sides};
+                cylinder(first, end, palette);
+                previous = i;
+                continue;
+            }
             const float r1 = std::max(0.01f, k.radius(s, visible * 0.98f, age));
             const float w0 = std::max(0.02f, r0), w1 = std::max(0.012f, r1);
             const TreeVec u1 = perpendicular(axis);
@@ -205,6 +293,7 @@ class Builder {
                 quad(base);
             }
         }
+        if (previous) cap(end, palette, false);
     }
 
     // Distant trees: every visible branch part as a six-sided prism (block
@@ -223,9 +312,7 @@ class Builder {
                 k.formsWood() && std::max(r0, r1) >= TreeVoxelRadius;
             // Thin parts only for main axes; blocks always (they carry the
             // silhouette of large trees).
-            if (detail != Detail::Falling && !block &&
-                (s.order > 1 || r0 < 0.15f) && !carried(i))
-                continue;
+            if (!block && (s.order > 1 || r0 < 0.15f) && !carried(i)) continue;
             if (r0 < .004f && r1 < .004f) continue;
             if (block) {
                 r0 = std::max(0.3f, r0 - 0.6f);
