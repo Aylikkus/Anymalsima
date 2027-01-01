@@ -54,19 +54,29 @@ void main()
     float seed = weatherHash(hashCell);
     float centre = 0.28 + 0.44 * weatherHash(hashCell + vec3(0.0, 0.0, 29.0));
     float fall = abs(q.y - centre);
-    float streak = (1.0 - smoothstep(0.03, 0.095, abs(q.x - mix(0.14, 0.86, seed))))
-                   * (1.0 - smoothstep(0.03, 0.23, fall));
-    float detailFade = 1.0 - smoothstep(47.0, 155.0, distance);
+    // Limit projected width even when looking along the diagonal lattice.
+    float pixel = abs(dFdx(stripe));
+    float width = clamp(pixel * 1.75, 0.003, 0.055);
+    float offset = abs(q.x - mix(0.14, 0.86, seed));
+    float streak = (1.0 - smoothstep(0.0, width + pixel * 0.45, offset))
+                   * (1.0 - smoothstep(0.01, 0.19, fall))
+                   * smoothstep(0.001, 0.006, pixel);
+    float detailFade = 1.0 - smoothstep(65.0, 210.0, distance);
     float shafts = rainBands(local * (2.0 / 128.0),
                             u_weather_anchor.xy * 2.0, u_weather_anchor.zw * 2.0);
-    float rainAmount = weather.y * (0.00135 + 0.0012 * shafts
-                                   + 0.0015 * streak * detailFade);
+    float rainAmount = weather.y * (0.0020 + 0.0042 * shafts);
     float snowAmount = weather.z * 0.00118;
     float day = clamp(u_sky_sun.w, 0.0, 1.0);
-    vec3 rain = mix(vec3(0.18, 0.24, 0.33), vec3(0.50, 0.58, 0.66), day);
+    vec3 rain = mix(vec3(0.18, 0.24, 0.33), vec3(0.43, 0.50, 0.60), day);
     vec3 snow = mix(vec3(0.43, 0.55, 0.74), vec3(0.88, 0.93, 0.98), day);
     vec3 colour = mix(rain, snow, snowAmount / (rainAmount + snowAmount));
     float thickness = min(1.6, length(v_position) / v_depth.x) * v_depth.y;
     float alpha = 1.0 - exp(-fade * thickness * (rainAmount + snowAmount));
-    gl_FragColor = vec4(colour, alpha);
+    // Resolved drops have their own coverage, independent of the spacing
+    // of the haze samples. Alternate light and dark against sky and land.
+    float drop = fade * weather.y * streak * detailFade * 0.34;
+    vec3 glint = mix(rain * 0.46, rain * 1.72, step(0.45, seed));
+    float body = alpha * (1.0 - drop);
+    gl_FragColor = vec4((colour * body + glint * drop) / max(body + drop, 0.0001),
+                        body + drop);
 }

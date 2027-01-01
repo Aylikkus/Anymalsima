@@ -287,6 +287,70 @@ float surfaceDaylight(vec3 sun)
     return mix(0.16, 1.0, smoothstep(-0.18, 0.22, sun.y));
 }
 
+// The rain channel already excludes snow. Only overhead sky admits rain,
+// even where lamps or sideways skylight make a sheltered face bright.
+#define SURFACE_WEATHER_MAP
+#include "weather_map.sh"
+
+vec3 surfaceRain(vec3 color, vec3 position, vec3 geometric, vec3 normal,
+                 float overhead, vec3 sun, bool ground)
+{
+    if (u_weather_limits.z <= 0.0 || overhead <= 0.93 ||
+        geometric.y < -0.5 || position.y + u_weather_grid.w > WEATHER_CLOUD_BASE)
+        return color;
+    vec3 water = weatherAt(position.xz, true).rgb;
+    float film = water.r;
+    float rain = water.g;
+    float depth = ground ? water.b : 0.0;
+    if (max(film, depth) < 0.002) return color;
+
+    float up = smoothstep(0.0, 0.95, geometric.y);
+    vec3 view = normalize(-position);
+    // A film fills the smallest grooves in rough materials.
+    vec3 filmNormal = normalize(mix(geometric, normal, 0.55));
+    float grazing = 1.0 - clamp(dot(filmNormal, view), 0.0, 1.0);
+    float fresnel = grazing * grazing * grazing;
+    float pool = 0.0;
+    float ripple = 0.0;
+    // Coherent patches across chunk and LOD boundaries. Fade the small
+    // impact rings before they become narrower than a pixel.
+    float distance = length(position);
+    if (ground && up > 0.0 && distance < 90.0) {
+        vec2 p = position.xz + u_weather_phase.xy;
+        float detail = 1.0 - smoothstep(32.0, 90.0, distance);
+        float patches = waterNoise(p * 0.5) + 0.32 * waterNoise(p * 2.0);
+        // Recede toward the deepest spots as water evaporates. Pools
+        // reflect independently after the surrounding film has dried.
+        float edge = mix(1.06, 0.52, depth);
+        pool = smoothstep(edge, edge + 0.21, patches) * up * detail
+               * smoothstep(0.0, 0.28, depth);
+        if (rain > 0.002 && distance < 14.0) {
+            vec2 cell = p * 2.0;
+            // Stagger impacts and vary their centres each cycle.
+            vec2 tile = mod(floor(cell), 256.0);
+            float clock = u_world_water.x * 0.82 + weatherHash(vec3(tile, 0.0));
+            float age = min(1.0, fract(clock) * 2.8);
+            float seed = weatherHash(vec3(tile, floor(clock) + 1.0));
+            vec2 centre = 0.32 + 0.36 * vec2(seed, fract(seed * 17.0));
+            float radius = length(fract(cell) - centre);
+            ripple = (1.0 - smoothstep(0.012, 0.054, abs(radius - age * 0.32)))
+                     * (1.0 - age) * (1.0 - smoothstep(5.0, 14.0, distance))
+                     * up * (0.25 + pool) * sqrt(rain);
+        }
+    }
+    // Reflect a broad overcast sky with a brighter area around the sun.
+    vec3 reflected = reflect(-view, filmNormal);
+    float glint = pow(max(dot(reflected, sun), 0.0), 18.0);
+    float day = surfaceDaylight(sun);
+    vec3 sky = vec3(0.71, 0.80, 0.92) * day;
+    float shine = (0.028 + 0.28 * fresnel + 0.22 * glint)
+                  * (0.30 + 0.38 * up + 0.82 * pool) + 0.46 * ripple;
+    // A thin sky reflection remains visible even away from the sun.
+    vec3 wet = color * (0.68 - 0.15 * pool) + sky * (shine + 0.15 * pool);
+    float coverage = max(pool, film * (0.62 + 0.38 * up));
+    return mix(color, wet, coverage * smoothstep(0.93, 0.995, overhead));
+}
+
 vec3 triplanarWeights(vec3 normal)
 {
     vec3 weights = pow(abs(normal), vec3(8.0, 8.0, 8.0));

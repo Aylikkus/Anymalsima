@@ -445,6 +445,8 @@ set(world_cases
     weather_history_saves_require_current_format
     weather_history_dated_cells_wrap_and_clamp
     weather_history_pending_transfer_survives_checkpoint
+    weather_wetness_builds_and_drains
+    weather_wetness_history_matches_continuous_rainfall
     weather_presentation_fixture_wrap_and_handoff
     weather_presentation_dated_reload_and_lod_cache
     thermal_registry_lifecycle

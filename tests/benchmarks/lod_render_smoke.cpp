@@ -301,9 +301,13 @@ int main(int argc, char** argv) {
     const bool weather = scenario == "weather" || weatherSeam || weatherWalk;
     const bool flight = scenario == "cloud_flight";
     const bool weatherDistance = flight || scenario == "weather_distance";
-    int cloudForce = 0;
+    const bool rain = !weatherDistance && std::getenv("SMOKE_RAIN");
+    const char* drying = rain ? std::getenv("SMOKE_DRY_HOURS") : nullptr;
+    const char* soaking = rain ? std::getenv("SMOKE_RAIN_SECONDS") : nullptr;
+    int cloudForce = rain ? 3 : 0;
     const bool naturalWeather =
-        flight || (weatherDistance && std::getenv("SMOKE_WEATHER_NATURAL"));
+        rain || flight ||
+        (weatherDistance && std::getenv("SMOKE_WEATHER_NATURAL"));
     const bool dryComparison = std::getenv("SMOKE_WEATHER_DRY");
     const bool moltenFar =
         scenario == "lava_far" || scenario == "lava_sphere_far";
@@ -712,8 +716,9 @@ int main(int argc, char** argv) {
                       .14f,
                       0};
         };
-        if (weatherDistance) {
+        if (weatherDistance || rain)
             distantWeather = std::make_unique<WeatherRenderer>(renderer);
+        if (weatherDistance) {
             placeWeatherCamera(44, 104);
             skyState =
                 skyAtTime(distanceDate, world.genSettings.seed, world.shape);
@@ -1069,7 +1074,7 @@ int main(int argc, char** argv) {
             };
             flora.setChunkDrawn(chunkDrawn);
             trees.setChunkDrawn(chunkDrawn);
-            if (useVolumes) {
+            if (useVolumes || weatherDistance || rain) {
                 std::vector<ShaderProperty*> patchLights, blockLights;
                 lightRenderer.appendUniforms(patchLights,
                                              LightRenderer::Program::Lod);
@@ -1721,6 +1726,24 @@ int main(int argc, char** argv) {
                     const auto wrap = world.wrap();
                     const int rx = int(
                         wrap.wrapRegion(weather_presentation::regionAt(pos.x)));
+                    // Start in steady weather, switch at the same timestamp,
+                    // then advance the surface clock to the requested age.
+                    double modelDate = distanceDate;
+                    if (rain && (drying || soaking)) {
+                        cloudForce = ((frame == 0) == bool(drying)) ? 3 : 1;
+                        if (frame >= 2)
+                            modelDate += drying
+                                             ? std::atof(drying) / 24.
+                                             : std::atof(soaking) /
+                                                   WorldClock::DayLengthSeconds;
+                    }
+                    if (rain) {
+                        weather_history::applyOverride(local, cloudForce,
+                                                       false);
+                        if (skyState.localSun[3] > 0.f)
+                            local.daylight =
+                                daylightFactor(skyState.localSun, 0, 1, 0);
+                    }
                     if (!naturalWeather)
                         distanceFixture.apply(local, wrap, rx,
                                               distanceFixture.z);
@@ -1732,7 +1755,7 @@ int main(int argc, char** argv) {
                     skyCamera.underwater = camera.underwater;
                     distantWeather->render(
                         target, skyCamera, world, local,
-                        {distanceDate, distanceDate, 0, 0,
+                        {modelDate, distanceDate, 0, 0,
                          float(terrainSettings.chunkRadius * 256), 1280.f / 720,
                          cloudForce,
                          naturalWeather ? std::nullopt
@@ -1741,6 +1764,8 @@ int main(int argc, char** argv) {
                         distantTerrain, distantSnow);
                     skyState = skyCamera.sky;
                     camera.weatherMap = skyCamera.weatherMap;
+                    if (!dryComparison)
+                        lightRenderer.setRain(distantWeather->surfaceMap(camera));
                     distantMs = since(start);
                 }
                 // NO_GLARE=1 renders without glare, for image diffs.
@@ -2177,7 +2202,7 @@ int main(int argc, char** argv) {
                     if (recentGpuMs.size() > 120) recentGpuMs.pop_front();
                 }
                 if (flight && settled >= 10) break;
-                if (distantWeather && !flight) {
+                if (weatherDistance && !flight) {
                     const bool measure =
                         phase == 1 || (phase == 0 && settled > 10);
                     if (measure) {

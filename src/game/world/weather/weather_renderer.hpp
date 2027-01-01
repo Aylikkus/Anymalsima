@@ -45,6 +45,13 @@ class WeatherRenderer {
                 const snow::SnowTerrain& terrain,
                 const snow::SnowSettlement& snow);
 
+    Camera::WeatherMap surfaceMap(const Camera& camera) const {
+        auto map = camera.weatherMap;
+        map.texture = surfaceTexture;
+        if (!bgfx::isValid(surfaceTexture)) map.limits[2] = 0;
+        return map;
+    }
+
     uint32_t particleCount() const { return drawn; }
     uint32_t regionCount() const { return farDrawn ? wetRegions : 0; }
     unsigned summaryRebuilds() const { return field.rebuilds(); }
@@ -52,6 +59,7 @@ class WeatherRenderer {
    private:
     void updateWeatherMap(Camera& camera, const World& world,
                           const Frame& frame);
+    void uploadWetness();
     void renderDistant(RenderTarget& target, const Camera& camera,
                        const Frame& frame);
     Vec2 particleDensity(const Camera& camera, float x, float z) const;
@@ -78,6 +86,19 @@ class WeatherRenderer {
     weather_presentation::Field field;
     using WeatherPixel = std::array<uint8_t, 4>;
     std::array<WeatherPixel, weather_presentation::Field::Capacity> pixels{};
+    // The surface map shares the precipitation window and sampler layout.
+    // Only its rain channel is instantaneous. R and B retain film and pools.
+    bgfx::TextureHandle surfaceTexture = BGFX_INVALID_HANDLE;
+    std::array<WeatherPixel, weather_presentation::Field::Capacity>
+        surfacePixels{};
+    struct SurfaceRegion {
+        size_t region = 0;
+        weather_presentation::SurfaceWetness water;
+        float daylight = 0;
+        bool fullHistory = false;
+    };
+    std::array<SurfaceRegion, weather_presentation::Field::Capacity> surfaces{};
+    double wetnessTime = 0;
     uint32_t wetRegions = 0;
     bool uploaded = false;
     uint32_t drawn = 0;

@@ -1416,6 +1416,45 @@ a curtain at the centre of each region. Natural weather interpolates across
 the grid. The four-condition fixture keeps marked edges to make it easy to
 see where the clear side ends.
 
+Wet shading follows the rain channel of that same grid. Exposed ground,
+bark, foliage, grass and world items darken and catch sky highlights.
+Horizontal terrain also shows patchy reflections and small impact rings.
+The effect uses overhead light exposure, so distant structures and objects
+with sparse light probes have approximate shelter.
+
+At normal speed, full rain soaks an exposed surface in 12 seconds and
+fills puddles in 40 seconds. Light rain fills puddles more slowly. The
+impact rings stop with the rain. A saturated surface takes 55 seconds
+in sun or 150 seconds in darkness to dry. Puddles shrink separately.
+A full puddle takes five in-game hours in full sun or sixteen in darkness
+to disappear. Local daylight sets the evaporation rate, so puddles can
+last from a nighttime shower into the morning.
+
+The renderer tracks these values per region on the world clock. It
+reconstructs nearby pools from the last sixteen in-game hours of natural
+weather when returning to an area or loading a save. The half-hour
+samples approximate the timing of showers. Debug overrides are temporary.
+These visual puddles add no water to the fluid simulation.
+
+For a daylight comparison, run the following from the repository root
+after building the render smoke target.
+
+```sh
+SMOKE_SUN=.5 build/tests/lod_render_smoke /tmp/dry 3400 shapes
+SMOKE_SUN=.5 SMOKE_RAIN=1 build/tests/lod_render_smoke /tmp/rain 3400 shapes
+build/tests/lod_render_smoke /tmp/crossing 5500 weather_distance
+```
+
+With `SMOKE_RAIN=1`, set `SMOKE_RAIN_SECONDS=6` to see the first six
+normal-speed seconds of a shower, or `SMOKE_DRY_HOURS=6` to see what
+remains six game hours after steady rain. The smoke scene holds lighting
+fixed for comparison and applies the starting evaporation rate throughout
+the interval.
+
+The first two captures use the same camera. The crossing starts outside
+the rain bank and ends inside it. The forced-rain test uses the terrain
+height alone for falling particles, so check roof interception in gameplay.
+
 Weather model 2 uses moving storm systems with a main scale of 3.6 km and
 weaker detail at 1.45 km. The same system controls both cloud cover and
 physical precipitation. Medium and heavy precipitation form broad areas,

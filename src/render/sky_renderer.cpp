@@ -129,7 +129,9 @@ void SkyRenderer::draw(const Camera& camera, float aspect,
         // fixture texture. w is negative near distance for sky, positive for
         // clouds.
         const std::array skyWeather{
-            camera.sky.weather[0], camera.sky.weather[1],
+            camera.sky.weather[0],
+            camera.sky.weather[1] *
+                (clouds ? 1.f : 1.f - camera.sky.weather[2]),
             wide ? map.cloudFraction : -1.f, clouds ? 1.f : -camera.nearPlane};
         bgfx::setUniform(cameraUniform, cameraData.data());
         bgfx::setUniform(sunUniform, camera.sky.sun.data());

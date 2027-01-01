@@ -6,6 +6,7 @@
 
 #include "core/profiling.hpp"
 #include "render/vertex.hpp"
+#include "world/climate/world_clock.hpp"
 #include "world/hydrology/precipitation.hpp"
 
 namespace {
@@ -54,6 +55,9 @@ WeatherRenderer::WeatherRenderer(IRenderer& renderer) {
     weatherTexture = bgfx::createTexture2D(
         Field::Side, Field::Side, false, 1, bgfx::TextureFormat::RGBA8,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    surfaceTexture = bgfx::createTexture2D(
+        Field::Side, Field::Side, false, 1, bgfx::TextureFormat::RGBA8,
+        BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
     cloudTexture =
         bgfx::createTexture2D(CloudWindow::Side, CloudWindow::Side, false, 1,
                               bgfx::TextureFormat::RGBA8,
@@ -68,6 +72,7 @@ WeatherRenderer::WeatherRenderer(IRenderer& renderer) {
 WeatherRenderer::~WeatherRenderer() {
     if (bgfx::isValid(weatherTexture)) bgfx::destroy(weatherTexture);
     if (bgfx::isValid(cloudTexture)) bgfx::destroy(cloudTexture);
+    if (bgfx::isValid(surfaceTexture)) bgfx::destroy(surfaceTexture);
 }
 
 void WeatherRenderer::render(RenderTarget& target, Camera& camera,
@@ -89,8 +94,10 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
     const float yaw = camera.yaw, pitch = camera.pitch;
     const float cosYaw = std::cos(yaw), sinYaw = std::sin(yaw);
     const float cosPitch = std::cos(pitch), sinPitch = std::sin(pitch);
-    right.setVec4({cosYaw, 0, -sinYaw, 0});
-    up.setVec4({-sinPitch * sinYaw, cosPitch, -sinPitch * cosYaw, 0});
+    // The top of a streak trails its falling tip against the wind.
+    right.setVec4({cosYaw, 0, -sinYaw, -.22f * localWeather.windX});
+    up.setVec4({-sinPitch * sinYaw, cosPitch, -sinPitch * cosYaw,
+                -.22f * localWeather.windZ});
     // Weather shaders use w only as the day factor. camera.sky.sun.w is the
     // reference meridian's daylight, which stays 1 through a local night on
     // a sphere and kept snow/rain curtains lit white as a bright haze. Use
@@ -177,7 +184,7 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
         if (fade <= 0) continue;
         const float size = unit(mix64(h ^ 4));
         const float halfWidth =
-            isSnow ? .032f + .028f * size : .018f + .014f * size;
+            isSnow ? .032f + .028f * size : .014f + .012f * size;
         const float halfHeight =
             isSnow ? halfWidth : .26f + .38f * unit(mix64(h ^ 5));
         const auto surface = surfaceAt(worldX, worldZ);
@@ -185,7 +192,7 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
                          double(eye.y) + y - halfHeight < *surface->height))
             continue;
         float alpha = isSnow ? .58f + .30f * unit(mix64(h ^ 6))
-                             : .22f + .28f * unit(mix64(h ^ 6));
+                             : .40f + .32f * unit(mix64(h ^ 6));
         alpha *= (.55f + .45f * (density.x + density.y)) * weight * population *
                  fade;
 
@@ -198,7 +205,7 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
         data[4] = halfWidth;
         data[5] = halfHeight;
         data[6] = alpha;
-        data[7] = 0;
+        data[7] = 1.f / fallSpeed;
         ++drawn;
     }
     if (!drawn) return;
@@ -210,6 +217,23 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
     ANYM_PROFILE_PLOT("Weather/Near particles", int64_t(drawn));
     ANYM_PROFILE_PLOT("Weather/Far slices", int64_t(farDrawn));
     ANYM_PROFILE_PLOT("Weather/Wet regions", int64_t(wetRegions));
+}
+
+void WeatherRenderer::uploadWetness() {
+    if (!bgfx::isValid(surfaceTexture)) return;
+    bool changed = false;
+    for (size_t i = 0; i < pixels.size(); ++i) {
+        const auto& state = surfaces[i].water;
+        const WeatherPixel pixel{
+            uint8_t(std::lround(state.film * 255)), pixels[i][1],
+            uint8_t(std::lround(state.puddles * 255)), pixels[i][3]};
+        changed |= pixel != surfacePixels[i];
+        surfacePixels[i] = pixel;
+    }
+    if (changed)
+        bgfx::updateTexture2D(
+            surfaceTexture, 0, 0, 0, 0, Field::Side, Field::Side,
+            bgfx::copy(surfacePixels.data(), sizeof(surfacePixels)));
 }
 
 void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
@@ -250,7 +274,27 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
                          frame.force != mapForce ||
                          frame.fixture.has_value() != mapFixture ||
                          frame.firstCurrentWeatherInterval != mapFirstInterval;
-    if (rebuild) {
+    // Finish the previous targets before switching weather. Only quantize
+    // for upload, and never resample weather on an animation tick.
+    const double seconds = frame.modelDays * WorldClock::DayLengthSeconds;
+    const double elapsed = seconds - wetnessTime;
+    const bool tick = rebuild || elapsed >= 0.05 || elapsed < 0;
+    const bool jump =
+        elapsed < 0 || elapsed > WorldClock::DayLengthSeconds /
+                                     weather_history::IntervalsPerDay;
+    if (tick) {
+        wetnessTime = seconds;
+        for (size_t i = 0; i < pixels.size(); ++i)
+            surfaces[i].water.advance(pixels[i][1] / 255.f,
+                                      surfaces[i].daylight, elapsed);
+    }
+    if (rebuild || jump) {
+        // Preserve overlapping regions even across wrapped and rotated images.
+        std::unordered_map<size_t, SurfaceRegion> previous;
+        previous.reserve(Field::Capacity);
+        for (size_t i = 0; i < pixels.size(); ++i)
+            if (pixels[i][3]) previous.emplace(surfaces[i].region, surfaces[i]);
+        surfaces.fill({});
         wetRegions = 0;
         const auto channel = [](float n) {
             return uint8_t(std::lround(std::clamp(n, 0.f, 1.f) * 255.f));
@@ -267,8 +311,25 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
                                           (1.f - weather.snowFraction));
                 const auto snow =
                     channel(weather.visualDensity * weather.snowFraction);
-                next[size_t(z) * Field::Side + x] = {
-                    channel(weather.cloudCover), rain, snow, 255};
+                const size_t i = size_t(z) * Field::Side + x;
+                auto& cell = surfaces[i];
+                const auto old = previous.find(summary->region);
+                const bool nearby = std::abs(x - Field::Side / 2) <= 2 &&
+                                    std::abs(z - Field::Side / 2) <= 2;
+                const bool forced = frame.force || frame.fixture;
+                if (old != previous.end()) cell = old->second;
+                if (!forced && (jump || old == previous.end() ||
+                                (nearby && !cell.fullHistory))) {
+                    cell.water = recentWetness(
+                        world, summary->region, frame.modelDays,
+                        frame.firstCurrentWeatherInterval, nearby);
+                    cell.fullHistory = nearby;
+                } else if (old == previous.end()) {
+                    cell.water = SurfaceWetness::steady(rain / 255.f);
+                }
+                cell.region = summary->region;
+                cell.daylight = weather.daylight;
+                next[i] = {channel(weather.cloudCover), rain, snow, 255};
                 wetRegions += rain != 0 || snow != 0;
             }
         if (!uploaded || pixels != next) {
@@ -286,6 +347,7 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
         mapFixture = frame.fixture.has_value();
         mapFirstInterval = frame.firstCurrentWeatherInterval;
     }
+    if (tick) uploadWetness();
     const int rx = regionAt(eye.x), rz = regionAt(eye.z);
     camera.weatherMap = {
         weatherTexture,

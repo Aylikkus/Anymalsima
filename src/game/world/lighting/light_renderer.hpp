@@ -40,6 +40,9 @@ class LightRenderer {
     LightRenderer(const LightRenderer&) = delete;
     LightRenderer& operator=(const LightRenderer&) = delete;
 
+    // Bind the current regional field before submitting queued world draws.
+    void setRain(const Camera::WeatherMap& map);
+
     void setSky(const SkyState& sky) {
         sun.setVec4(sky.sun);
         localSun.setVec4(sky.localSun);
@@ -90,6 +93,8 @@ class LightRenderer {
     std::vector<uint16_t> glowHalf;
     std::vector<uint32_t> glowUploadedLit;
     double lastGlowBuild = -1e9;
+    bgfx::TextureHandle rainSource = BGFX_INVALID_HANDLE;  // borrowed
+    ShaderProperty rainMap, rainGrid, rainLimits, rainPhase;
     ShaderProperty lights;
     ShaderProperty info;
     ShaderProperty sun;

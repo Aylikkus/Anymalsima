@@ -1,9 +1,14 @@
-// A weather texel carries cloud cover, rain density, snow density and map weight.
+// Sky/particles use cloud, rain, snow and validity. The surface copy
+// carries accumulated film, current rain, puddle depth and validity.
 uniform vec4 u_weather_grid;   // eye UV, inverse width in metres, eye altitude
 uniform vec4 u_weather_limits; // relative Z bounds, horizontal range, fixture flag
 uniform vec4 u_weather_anchor; // eye region X/Z and wrap periods in regions
 uniform vec4 u_weather_phase;  // eye X/Z within its region
+#ifdef SURFACE_WEATHER_MAP
+SAMPLER2D(u_weather_map, 14);
+#else
 SAMPLER2D(u_weather_map, 2);
+#endif
 
 // Shared by the sky volume and distant precipitation.
 #define WEATHER_CLOUD_CENTRE 1536.0
@@ -25,7 +30,7 @@ vec4 weatherAt(vec2 p, bool sharpFixture)
         vec2 tile = uv * cells;
         vec2 edge = min(fract(tile), 1.0 - fract(tile));
         vec2 centre = (floor(tile) + 0.5) / cells;
-        weather.yz = texture2D(u_weather_map, centre).yz
+        weather.xyz = texture2D(u_weather_map, centre).xyz
                      * smoothstep(0.0, 8.0 / 128.0, min(edge.x, edge.y));
     }
     return weather * fade;

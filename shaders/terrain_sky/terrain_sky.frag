@@ -240,6 +240,12 @@ void main()
                   * smoothstep(-0.007, 0.012, ray.y));
     }
     if (sun.y < 0.13) sky = skySprite(sky, ray, -sun, true);
+    // Haze below a local shower also filters the sky beyond the rain bank.
+    float shower = smoothstep(0.0, 0.75, u_sky_weather.y)
+                   * (1.0 - smoothstep(WEATHER_CLOUD_BASE - 80.0,
+                                        WEATHER_CLOUD_BASE, u_weather_grid.w));
+    vec3 overcast = mix(vec3(0.035, 0.05, 0.085), vec3(0.55, 0.61, 0.69), day);
+    sky = mix(sky, overcast * (1.0 - 0.36 * max(ray.y, 0.0)), 0.84 * shower);
     sky = clamp(sky, 0.0, 1.0);
     vec3 through = mix(waterHaze(ray.y, day), sky, transmit);
     gl_FragColor = vec4(mix(sky, through, wet), 1.0);

@@ -51,6 +51,7 @@ void main()
     vec3 lit = surfaceLight(v_position, geometric, normal, base.rgb, vec2(sky, v_probe.y),
                             surfaceLightTint(v_probe.zw), normal, 0.0, far, 0.0,
                             sun, vec2(sky, v_item_info.z));
+    lit = surfaceRain(lit, v_position, geometric, normal, sky, sun, false);
     lit += texture2D(u_item_emissive, v_uv).rgb * u_item_glow.rgb;
     gl_FragColor = vec4(surfaceFog(v_position, lit, sun),
                         u_item_material.x > 1.5 ? base.a : 1.0);

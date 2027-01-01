@@ -236,6 +236,9 @@ void main()
     color = surfaceLight(v_position, normal, surface, color, vec2(direct, 0.0),
                          vec3_splat(1.0), normal, 0.0, far, soft, sun,
                          vec2(direct, diffuse));
+    if (v_layer >= -1.5)
+        color = surfaceRain(color, v_position, normal, surface,
+                            direct, sun, true);
     if (v_layer < -4.5) color = moltenLight(unlit, color);
     gl_FragColor = vec4(surfaceFog(v_position, color, sun), opacity);
 }

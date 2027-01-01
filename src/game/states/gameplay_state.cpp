@@ -3935,6 +3935,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
              weatherForce, distantWeatherFixture, true,
              snowSettlement->firstCurrentWeatherInterval()},
             *snowTerrain, *snowSettlement);
+        lightRenderer->setRain(weatherRenderer->surfaceMap(camera));
         if (distantWeatherFixture)
             weatherFrameMs =
                 std::chrono::duration<double, std::milli>(

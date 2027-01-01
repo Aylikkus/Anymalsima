@@ -175,5 +175,7 @@ void main()
 #endif
     lit += color * v_params.x * light.x * surfaceDaylight(sun)
          * surfaceDirectSun(sun) * (0.15 + 0.85 * back * back) * 0.3;
+    lit = surfaceRain(lit, v_position, normal, normal, v_sky_exposure.x,
+                      sun, false);
     gl_FragColor = vec4(surfaceFog(v_position, lit, sun), 1.0);
 }

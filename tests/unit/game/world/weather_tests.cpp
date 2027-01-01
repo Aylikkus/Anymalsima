@@ -355,6 +355,62 @@ TEST(weather_history_dated_cells_wrap_and_clamp) {
         !sameSample(east.weather, history.at(world, -1, -5, bin + 48).weather));
 }
 
+TEST(weather_wetness_builds_and_drains) {
+    using weather_presentation::SurfaceWetness;
+    SurfaceWetness state;
+    state.advance(1, 1, 6);
+    CHECK(near(state.film, .5f));
+    CHECK(state.puddles > 0 && state.puddles < state.film);
+    const auto paused = state;
+    state.advance(0, 1, 0);
+    CHECK(state.film == paused.film && state.puddles == paused.puddles);
+    state.advance(1, 1, 34);
+    CHECK(near(state.film, 1) && near(state.puddles, 1));
+
+    constexpr double hour = WorldClock::DayLengthSeconds / 24;
+    state.advance(.05f, 1, 90);
+    CHECK(near(state.puddles, 1));
+    auto sunny = state;
+    sunny.advance(0, 1, 6 * hour);
+    CHECK(sunny.film == 0 && sunny.puddles == 0);
+    state.advance(0, 0, 6 * hour);
+    CHECK(state.film == 0 && near(state.puddles, .625f));
+    state.advance(0, 1, hour);
+    CHECK(near(state.puddles, .425f));
+    const auto morning = state;
+    state.advance(.7f, 1, 5);
+    CHECK(state.film > 0 && state.puddles > morning.puddles);
+    state.advance(0, 0, 16 * hour);
+    CHECK(state.film == 0 && state.puddles == 0);
+}
+
+TEST(weather_wetness_history_matches_continuous_rainfall) {
+    using namespace weather_presentation;
+    auto world = makeWorld(96, 96, 24.f);
+    world.genSettings.seed = 2024;
+    constexpr int x = 48, z = 48;
+    constexpr double bins = weather_history::IntervalsPerDay;
+    constexpr double seconds = WorldClock::DayLengthSeconds / bins;
+    SurfaceWetness live;
+    Field field;
+    // This storm clears in bin 746, just after local midnight. Compare
+    // a continuous day with arriving at dawn after the surface has dried.
+    for (int bin = 708; bin < 756; ++bin) {
+        const double date = (bin + .5) / bins;
+        field.begin(world, x * RegionSize, z * RegionSize, date, 512);
+        const auto summary = field.at(world, x, z);
+        CHECK(summary);
+        const auto& sample = summary->weather;
+        live.advance(sample.visualDensity * (1 - sample.snowFraction),
+                     sample.daylight, seconds);
+    }
+    CHECK(live.film == 0 && live.puddles > .4f);
+    const auto recovered =
+        recentWetness(world, z * world.width + x, 756.5 / bins, 0, true);
+    CHECK(near(live.puddles, recovered.puddles));
+    CHECK(near(live.film, recovered.film));
+}
+
 TEST(weather_presentation_fixture_wrap_and_handoff) {
     using namespace weather_presentation;
     auto world = makeWorld(96, 96, 10.f, 440);

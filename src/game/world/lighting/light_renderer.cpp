@@ -48,6 +48,10 @@ LightRenderer::LightRenderer(IRenderer& renderer, int quality)
         bgfx::createTexture2D(LodLightMap::Size, LodLightMap::Size, false, 1,
                               bgfx::TextureFormat::RGBA16F,
                               BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    rainGrid.initVec4("u_weather_grid", {});
+    rainLimits.initVec4("u_weather_limits", {});
+    rainPhase.initVec4("u_weather_phase", {});
+    setRain({});
     glowBlock.initTexture("u_lod_light_map", BlockGlowStage, glowTexture);
     glowLod.initTexture("u_lod_light_map", LodGlowStage, glowTexture);
     occlusionOrigin.initVec4("u_sky_occlusion_origin", {0, 0, 0, 0});
@@ -84,6 +88,18 @@ LightRenderer::~LightRenderer() {
     if (bgfx::isValid(glowTexture)) bgfx::destroy(glowTexture);
     if (bgfx::isValid(occlusionTexture)) bgfx::destroy(occlusionTexture);
     if (bgfx::isValid(diffuseTexture)) bgfx::destroy(diffuseTexture);
+}
+
+void LightRenderer::setRain(const Camera::WeatherMap& map) {
+    // Standalone scenes have zero range and never sample the fallback.
+    const auto source = bgfx::isValid(map.texture) ? map.texture : glowTexture;
+    if (source.idx != rainSource.idx) {
+        rainSource = source;
+        rainMap.initTexture("u_weather_map", 14, source);
+    }
+    rainGrid.setVec4(map.grid);
+    rainLimits.setVec4(map.limits);
+    rainPhase.setVec4(map.phase);
 }
 
 void LightRenderer::setSkyOcclusion(
@@ -267,6 +283,8 @@ void LightRenderer::appendUniforms(std::vector<ShaderProperty*>& uniforms,
                                    Program program) {
     const bool block = program == Program::Block;
     sunMaps->appendUniforms(uniforms);
+    uniforms.insert(uniforms.end(),
+                    {&rainMap, &rainGrid, &rainLimits, &rainPhase});
     uniforms.push_back(&lights);
     uniforms.push_back(&info);
     uniforms.push_back(&sun);

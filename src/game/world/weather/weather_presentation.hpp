@@ -3,6 +3,7 @@
 #include <array>
 #include <optional>
 
+#include "world/climate/world_clock.hpp"
 #include "world/weather/weather_history.hpp"
 
 namespace weather_presentation {
@@ -166,7 +167,64 @@ struct Fixture {
 
 struct Summary {
     world_weather::Sample weather;
+    size_t region;  // canonical world index, shared by all wrapped images
 };
+
+// Presentation only. Keep full precision between texture uploads so even
+// slow drying progresses at high frame rates. Times are seconds at speed 1.
+struct SurfaceWetness {
+    float film = 0;
+    float puddles = 0;
+
+    static SurfaceWetness steady(float rain) {
+        return {std::sqrt(rain), rain > 0 ? 1.f : 0.f};
+    }
+
+    void advance(float rain, float daylight, double seconds) {
+        if (seconds <= 0) return;
+        constexpr float hour = WorldClock::DayLengthSeconds / 24;
+        const float dry = std::lerp(150.f, 55.f, daylight);
+        film = std::clamp(std::sqrt(rain), film - float(seconds / dry),
+                          film + float(seconds / 12.));
+        // Full pools last sixteen game hours in darkness, five in sun.
+        // Interpolate evaporation rates so dawn accelerates drying smoothly.
+        const float rate = std::lerp(1.f / 16, 1.f / 5, daylight);
+        // A tapering shower still adds water. Tracking its instantaneous
+        // strength as the pool target would drain pools before rain ends.
+        puddles = std::clamp(
+            puddles + float(seconds) * (rain > 0 ? rain / 40.f : -rate / hour),
+            0.f, 1.f);
+    }
+};
+
+// Reconstruct the regional film and nearby pools on entry or a clock jump.
+// Use the same half-hour midpoint dates and ground elevation as Field.
+// Beyond the 90 m puddle fade only the short-lived film is visible.
+inline SurfaceWetness recentWetness(const World& world, size_t region,
+                                    double days, int64_t firstCurrent,
+                                    bool nearby) {
+    constexpr int cells = RegionSize / weather_history::CellSize;
+    constexpr double bins = weather_history::IntervalsPerDay;
+    const auto end = int64_t(std::floor(days * bins - .5));
+    const auto start = std::max<int64_t>(0, end - (nearby ? 32 : 2));
+    const int x = int(region % world.width) * cells + cells / 2;
+    const int z = int(region / world.width) * cells + cells / 2;
+    const float ground = float(world.regions[region].land_height_m);
+    SurfaceWetness state;
+    for (auto bin = start; bin <= end; ++bin) {
+        auto sample = weather_history::sampleCell(
+            world, x, z, bin,
+            bin < firstCurrent ? world_weather::LegacyModelVersion
+                               : world_weather::ModelVersion);
+        sample.baselineC += world_climate::elevationOffsetC(ground, 0);
+        sample = world_weather::derive(sample);
+        const double duration = std::min(1., days * bins - (bin + .5));
+        state.advance(sample.visualDensity * (1.f - sample.snowFraction),
+                      sample.daylight,
+                      duration * WorldClock::DayLengthSeconds / bins);
+    }
+    return state;
+}
 
 // One world and one pair of dated samples per region. Slots roll with the
 // view window, retaining lookups across adjacent regions and the X seam.
@@ -268,6 +326,7 @@ class Field {
                                 world_climate::elevationOffsetC(ground, 0);
             weather.temperatureOffsetC =
                 std::lerp(a.temperatureOffsetC, b.temperatureOffsetC, fraction);
+            weather.daylight = std::lerp(a.daylight, b.daylight, fraction);
             weather.windX = std::lerp(a.windX, b.windX, fraction);
             weather.windZ = std::lerp(a.windZ, b.windZ, fraction);
             weather.windSpeed = std::hypot(weather.windX, weather.windZ);
@@ -279,7 +338,7 @@ class Field {
             fixture->apply(weather, world.wrap(), canonical, rz);
         else
             weather_history::applyOverride(weather, force, false);
-        return Summary{weather};
+        return Summary{weather, size_t(canonicalZ) * world.width + canonicalX};
     }
 
     unsigned rebuilds() const { return rebuildCount; }
