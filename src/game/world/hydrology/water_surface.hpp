@@ -9,7 +9,7 @@
 #include "world/consts.hpp"
 #include "world/tile.hpp"
 
-// BlockVertex::layer for the shared opaque liquid pass. Keep these in sync
+// BlockVertex::layer for the shared liquid pass. Keep these in sync
 // with world_surface.sh and the river displacement in both vertex shaders.
 namespace LiquidLayer {
 constexpr float Still = -2, River = -3, Current = -4, Lava = -5, LavaFlow = -6;
@@ -107,6 +107,13 @@ struct WaterSurface {
     static constexpr uint32_t depthTint(float depth) {
         return 0x00ffffffu |
                (uint32_t(std::clamp(depth / 6.f, 0.f, 1.f) * 255) << 24);
+    }
+    // Blue is free on horizontal faces. Reserve zero for sea ripples.
+    constexpr uint32_t surfaceTint(float depth) const {
+        const bool ocean =
+            !reach &&
+            (body == 1 || (!body && surfaceY == SeaBoundary && !edited));
+        return depthTint(depth) & (ocean ? 0xff00ffffu : 0xffffffffu);
     }
     constexpr float height() const {
         return wet() ? topTile() + topFill / 255.f : float(surfaceY);

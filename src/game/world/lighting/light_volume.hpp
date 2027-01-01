@@ -58,14 +58,15 @@ constexpr int coverCellIndex(int x, int y, int z) {
 constexpr int coverTexelIndex(int x, int y, int z) {
     return (z * SizeY + y) * SizeX + x;
 }
-// Raw cells: 0 = no cover, else 1 + density (1-16).
+// Low bits store 0 or 1 + cover density. Bit 7 marks water probes.
 void encodeCover(const Chunk& chunk, CoverCells& out);
-// Bordered density volume of chunks[13], 0-255. A cell without cover takes
+// Finish the bordered sky volume with density in R and provisional water
+// lighting in GBA until diffuse rays arrive. A cell without cover takes
 // the density of a covered tile directly below it (the air above grass) or
 // directly above it (soil under grass), so filtering across one-tile steps
 // does not fade the cover. Missing neighbors repeat the edge, as in build().
-void buildCover(const std::array<const CoverCells*, 27>& chunks,
-                CoverVolume& out, const std::array<bool, 27>& rotated = {});
+void buildCover(const std::array<const CoverCells*, 27>& chunks, Volume& sky,
+                const Volume& light, const std::array<bool, 27>& rotated = {});
 
 // Assembles the bordered volume of chunks[13]. A missing neighbor (nullptr)
 // repeats the center chunk's nearest edge cell, which neither invents sky

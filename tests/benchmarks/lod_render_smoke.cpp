@@ -608,6 +608,7 @@ int main(int argc, char** argv) {
                 order[n++] = bgfx::ViewId(RenderViews::ShadowBase + i);
             order[n++] = RenderViews::Sky;
             order[n++] = RenderViews::World;
+            order[n++] = RenderViews::Liquid;
             if (!aboveRain) order[n++] = RenderViews::Clouds;
             order[n++] = RenderViews::DistantWeather;
             order[n++] = RenderViews::Weather;
@@ -615,7 +616,8 @@ int main(int argc, char** argv) {
             order[n++] = 1;
             order[n++] = 3;
             for (bgfx::ViewId id = 6; id < RenderViews::ShadowBase; ++id)
-                if (id != RenderViews::Clouds) order[n++] = id;
+                if (id != RenderViews::Clouds && id != RenderViews::Liquid)
+                    order[n++] = id;
             bgfx::setViewOrder(0, n, order);
         };
         const auto color = bgfx::createTexture2D(
@@ -639,9 +641,9 @@ int main(int argc, char** argv) {
         // game). Captures blit in a frame of their own (view 3).
         applyOrder(0);
         for (bgfx::ViewId view :
-             {RenderViews::World, bgfx::ViewId(1), RenderViews::Sky,
-              RenderViews::Clouds, RenderViews::DistantWeather,
-              RenderViews::Weather}) {
+             {RenderViews::World, RenderViews::Liquid, bgfx::ViewId(1),
+              RenderViews::Sky, RenderViews::Clouds,
+              RenderViews::DistantWeather, RenderViews::Weather}) {
             bgfx::setViewFrameBuffer(view, framebuffer);
             bgfx::setViewRect(view, 0, 0, 1280, 720);
         }
@@ -1441,11 +1443,10 @@ int main(int argc, char** argv) {
                 const bool freezeAnimation =
                     compareLamp || sunPair || std::getenv("SMOKE_FREEZE_ANIM");
                 if (motionPair)
-                    water.setVec4({settled >= 9 ? .4f : 0.f,
-                                   lod.eyeUnderwater() ? 1.f : 0.f, 0,
-                                   world.isSphere() ? 1.f : 0.f});
+                    water.setVec4({settled >= 9 ? .4f : 0.f, lod.eyeWaterline(),
+                                   0, world.isSphere() ? 1.f : 0.f});
                 else if (freezeAnimation)
-                    water.setVec4({0, lod.eyeUnderwater() ? 1.f : 0.f, 0,
+                    water.setVec4({0, lod.eyeWaterline(), 0,
                                    world.isSphere() ? 1.f : 0.f});
                 if (sunShadows || lights || shapeLighting || diffuse) {
                     static uint64_t lodVersion = 0;
@@ -1587,7 +1588,7 @@ int main(int argc, char** argv) {
                                         lod.lakeMeshOffset(
                                             chunks.waterMeshSurface(coord)),
                                     wz, rotate, Chunk::SIZE_X, Chunk::SIZE_Z),
-                                DrawLayer::GAME);
+                                DrawLayer::GAME_LIQUID);
                         ++detailed;
                     };
                     if (world.isSphere()) {
@@ -1704,6 +1705,7 @@ int main(int argc, char** argv) {
                 bgfx::touch(RenderViews::World);
                 bgfx::setViewTransform(0, view, projection);
                 bgfx::setViewTransform(1, view, projection);
+                bgfx::setViewTransform(RenderViews::Liquid, view, projection);
                 bgfx::setViewTransform(RenderViews::Clouds, view, projection);
                 double distantMs = 0;
                 if (distantWeather) {
@@ -1727,6 +1729,7 @@ int main(int argc, char** argv) {
                         local.cloudCover, local.visualDensity,
                         local.snowFraction, float(distanceDate * 24)};
                     camera.underwater = lod.eyeUnderwater();
+                    skyCamera.waterline = lod.eyeWaterline();
                     skyCamera.underwater = camera.underwater;
                     distantWeather->render(
                         target, skyCamera, world, local,
@@ -1747,6 +1750,7 @@ int main(int argc, char** argv) {
                 if (!magenta) {
                     Camera skyCamera = camera;
                     skyCamera.sky = skyState;
+                    skyCamera.waterline = lod.eyeWaterline();
                     skyCamera.underwater = lod.eyeUnderwater();
                     if (cloudDeck) {
                         weather_presentation::CloudDrift drift;
@@ -1793,6 +1797,7 @@ int main(int argc, char** argv) {
                                                     draw.instanceStart,
                                                     draw.instanceCount);
                     }
+                    const bool liquid = draw.layer == DrawLayer::GAME_LIQUID;
                     const bool glow = draw.layer == DrawLayer::GAME_GLOW;
                     const bool shadow = draw.layer == DrawLayer::SHADOW;
                     const bool far =
@@ -1800,7 +1805,10 @@ int main(int argc, char** argv) {
                     const bool precip =
                         far || draw.layer == DrawLayer::GAME_WEATHER;
                     bgfx::setState(
-                        glow     ? BGFX_STATE_WRITE_RGB |
+                        liquid   ? BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_Z |
+                                       BGFX_STATE_DEPTH_TEST_LESS |
+                                       BGFX_STATE_BLEND_ALPHA
+                        : glow   ? BGFX_STATE_WRITE_RGB |
                                        BGFX_STATE_DEPTH_TEST_LESS |
                                        BGFX_STATE_BLEND_ADD
                         : shadow ? BGFX_STATE_WRITE_R | BGFX_STATE_WRITE_Z |
@@ -1811,7 +1819,8 @@ int main(int argc, char** argv) {
                                  : BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                                        BGFX_STATE_WRITE_Z |
                                        BGFX_STATE_DEPTH_TEST_LESS);
-                    const bgfx::ViewId view = glow     ? bgfx::ViewId(1)
+                    const bgfx::ViewId view = liquid   ? RenderViews::Liquid
+                                              : glow   ? bgfx::ViewId(1)
                                               : shadow ? draw.view
                                               : far
                                                   ? RenderViews::DistantWeather
@@ -3032,17 +3041,25 @@ int main(int argc, char** argv) {
                         // fall.
                         const int bed =
                             int(surface.moltenAt(summit, summit).bottom) - 1;
+                        const bool steps = std::getenv("SMOKE_LAVA_STEPS");
                         std::vector<EditRequest> shaft;
                         for (int x = summit - 4; x <= summit + 4; ++x)
                             for (int z = summit - 7; z <= summit + 2; ++z)
-                                for (int y = bed - 6; y < bed; ++y)
+                                for (int y = bed - 6; y < bed; ++y) {
+                                    // Keep two ledges behind the camera's
+                                    // sightline, with two-tile drops.
+                                    if (steps && z >= summit &&
+                                        x <= summit + 2 &&
+                                        y <= bed - (x <= summit ? 3 : 5))
+                                        continue;
                                     shaft.push_back(
                                         {{x, y, z}, EditMode::Remove});
+                                }
                         shaft.push_back(
                             {{summit, bed, summit}, EditMode::Remove});
                         if (editor.apply(shaft).back() != EditStatus::Applied)
                             result = 1;
-                        for (int step = 1; step <= 10; ++step)
+                        for (int step = 1; step <= (steps ? 24 : 10); ++step)
                             chunks.advanceLava(step, editor);
                         const auto spill = world.reservoirs->lava.surface();
                         if (spill.tops.empty()) result = 1;
@@ -3062,8 +3079,14 @@ int main(int argc, char** argv) {
                 if (settled >= 10 && river) {
                     std::cout << "river_phase=" << phase
                               << " underwater=" << lod.eyeUnderwater() << '\n';
-                    if (lod.eyeUnderwater() != (phase == 3)) result = 1;
-                    if (phase >= 3) break;
+                    if (phase == 4) {
+                        if (std::abs(lod.eyeWaterline() - 2.f) > .12f)
+                            result = 1;
+                    } else if (lod.eyeUnderwater() !=
+                               (phase == 3 || phase >= 5)) {
+                        result = 1;
+                    }
+                    if (phase == 6) break;
                     ++phase;
                     settled = 0;
                     const auto& fall = river->falls.front();
@@ -3080,6 +3103,25 @@ int main(int argc, char** argv) {
                             -.25f,
                             45};
                         chunks.markAllDirty();
+                    } else if (phase >= 5) {
+                        // Submerged horizon and view through the sea surface.
+                        int seaX = river->outlet.x - 48;
+                        const int seaZ = river->outlet.y;
+                        while (
+                            seaX < river->outlet.x &&
+                            (!surface.waterAt(seaX, seaZ).wet() ||
+                             surface.groundBed(seaX, seaZ) > SEA_LEVEL_Y - 8))
+                            ++seaX;
+                        camera = {{seaX + .5f,
+                                   surface.waterAt(seaX, seaZ).height() - 2.5,
+                                   seaZ + .5f},
+                                  bx::kPiHalf,
+                                  phase == 5 ? 0.f : .78f,
+                                  0};
+                    } else if (phase == 4) {
+                        camera.position.y =
+                            surface.waterAt(fall.landing.x - 4, fall.landing.y)
+                                .height();
                     } else {
                         camera = {{fall.landing.x - 3.5f,
                                    float(surface
@@ -3245,7 +3287,7 @@ int main(int argc, char** argv) {
             if (molten && (phase != (moltenFar ? 1 : 2) || settled < 10))
                 result = 1;
             if (riverScene &&
-                (phase < 3 || settled < 10 || !capturedTransition))
+                (phase < 6 || settled < 10 || !capturedTransition))
                 result = 1;
             if (cliff && (phase < 2 || settled < 10)) result = 1;
             if (diffuse && (phase < DiffuseScene::LastPhase || settled < 10))

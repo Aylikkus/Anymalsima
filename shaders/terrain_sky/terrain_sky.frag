@@ -10,7 +10,7 @@ $input v_ray
 
 uniform vec4 u_sky_camera;
 uniform vec4 u_sky_seed;
-uniform vec4 u_sky_weather; // fallback cover/density, date fraction, cloud pass
+uniform vec4 u_sky_weather; // fallback cover/density, date fraction, -near or cloud pass
 uniform vec4 u_cloud_grid; // eye UV and inverse world extents
 uniform vec4 u_sky_cloud_offset; // mapped: drift-adjusted region XZ and local XZ
 // Sphere cloud presentation: xy = eye signed chart XZ, z = atlas tiles,
@@ -185,14 +185,18 @@ vec4 skyClouds(vec3 ray, float day, out float distance)
 void main()
 {
     gl_FragDepth = 1.0;
-    if (u_sky_camera.w > 0.5) {
-        gl_FragColor = vec4(WATER_FOG_COLOR, 1.0);
-        return;
-    }
+    float wet = immersed(u_sky_camera.w, v_ray.y);
     vec3 ray = normalize(v_ray);
     float angularPixel = max(length(dFdx(ray)), length(dFdy(ray)));
     vec3 sun = skySunDirection();
     float day = skyDayBlend(sun.y);
+    if (u_sky_weather.w > 0.5 && wet >= 1.0) discard;
+    float depthInWater = (u_sky_camera.w - 2.0) * -u_sky_weather.w;
+    vec3 transmit = waterTransmission(depthInWater, ray.y, 48.0);
+    if (wet >= 1.0 && transmit.b <= 0.0) {
+        gl_FragColor = vec4(waterHaze(ray.y, day), 1.0);
+        return;
+    }
     if (u_sky_weather.w > 0.5) {
         float distance;
         gl_FragColor = skyClouds(ray, day, distance);
@@ -236,5 +240,7 @@ void main()
                   * smoothstep(-0.007, 0.012, ray.y));
     }
     if (sun.y < 0.13) sky = skySprite(sky, ray, -sun, true);
-    gl_FragColor = vec4(clamp(sky, 0.0, 1.0), 1.0);
+    sky = clamp(sky, 0.0, 1.0);
+    vec3 through = mix(waterHaze(ray.y, day), sky, transmit);
+    gl_FragColor = vec4(mix(sky, through, wet), 1.0);
 }

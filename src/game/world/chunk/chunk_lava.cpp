@@ -445,6 +445,8 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                 }))
                 continue;
             if (!changed) continue;
+            markLightChanged(coord);
+            waterChanged.emit(coord);
             if (!rockSlabs.contains(coord)) remesh.insert(coord);
             for (const auto d : LavaFlow::Neighbors) {
                 const auto y = int64_t(coord.y) + d.y;
@@ -455,6 +457,15 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                     neighbor.canonical.z >= unsigned(surfaceTopology.chunksZ()))
                     continue;
                 remesh.insert(neighbor.canonical);
+                if (!d.y) {
+                    // Ledge and landing may straddle both slab boundaries.
+                    for (int dy : {-1, 1}) {
+                        if (y + dy < 0 || y + dy >= Y_CHUNKS) continue;
+                        auto diagonal = neighbor.canonical;
+                        diagonal.y = unsigned(y + dy);
+                        remesh.insert(diagonal);
+                    }
+                }
             }
         }
     }

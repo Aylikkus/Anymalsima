@@ -347,7 +347,10 @@ along the ray, with the crossed intervals precomputed. Bounce reads the
 original samples so it cannot cascade in scan order. Water uses the same
 air-side fill as other surfaces. At a partially ready volume border, the
 filtered green byte already includes the ready fraction. Only the missing
-fraction receives coarse fill. Obsolete workers stop between cells.
+fraction receives coarse fill. Submerged probes start with the attenuated
+voxel sunlight and zero diffuse fill, including in the one-cell border.
+This keeps open-air light off the bed while the detailed sky job runs.
+Obsolete workers stop between cells.
 
 When a cliff spans more than the loaded height, a one-tile proxy can
 hand over only the ready slabs. The last two channels of the detail

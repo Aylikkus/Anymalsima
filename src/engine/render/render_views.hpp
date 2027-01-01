@@ -24,6 +24,7 @@ inline constexpr bgfx::ViewId Translucent = 9;
 inline constexpr bgfx::ViewId AtlasPlanet = 10;
 // Cloud volume composites against world depth, including from above.
 inline constexpr bgfx::ViewId Clouds = 11;
+inline constexpr bgfx::ViewId Liquid = 12;
 inline constexpr bgfx::ViewId ShadowBase = 16;
 // Shadow views reserved every frame (LightShadows budgets stay below).
 inline constexpr uint16_t MaxShadowViews = 16;
@@ -42,14 +43,15 @@ inline void applyOrder(uint16_t shadowViews, bool aboveRain = false) {
     uint16_t n = 0;
     for (uint16_t i = 0; i < shadowViews; ++i)
         order[n++] = bgfx::ViewId(ShadowBase + i);
-    for (bgfx::ViewId id : {Sky, World, Translucent}) order[n++] = id;
+    for (bgfx::ViewId id : {Sky, World, Liquid, Translucent}) order[n++] = id;
     if (!aboveRain) order[n++] = Clouds;
     order[n++] = DistantWeather;
     order[n++] = Weather;
     if (aboveRain) order[n++] = Clouds;
     for (bgfx::ViewId id : {Glow, AtlasPlanet, Ui, Dev}) order[n++] = id;
     for (bgfx::ViewId id = Dev + 1; id < ShadowBase; ++id)
-        if (id != Translucent && id != AtlasPlanet && id != Clouds)
+        if (id != Translucent && id != AtlasPlanet && id != Clouds &&
+            id != Liquid)
             order[n++] = id;
     bgfx::setViewOrder(0, n, order);
 }

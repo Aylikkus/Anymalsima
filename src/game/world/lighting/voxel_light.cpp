@@ -14,9 +14,9 @@ void estimateSkyColumn(Chunk& chunk, int x, int z, int top, int ground,
     const Tile& first = chunk.tiles[z][Chunk::SIZE_Y - 1][x];
     if (top == ground && !first.isSolid()) return;
     const int above = first.isLiquid() ? std::max(0, water.topTile() - top) : 0;
-    int value =
-        above ? std::max(0, 15 - waterOpacity(water.topFill) - 8 * (above - 1))
-              : 15;
+    int value = above ? std::max(0, 15 - waterOpacity(water.topFill) -
+                                        waterOpacity(255) * (above - 1))
+                      : 15;
     for (int y = Chunk::SIZE_Y - 1; y >= 0 && value > 0; --y) {
         Tile& tile = chunk.tiles[z][y][x];
         // Like the sweep, record incoming light in the open portion of a

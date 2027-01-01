@@ -79,6 +79,26 @@ TEST(block_light_round_falloff) {
     CHECK(!f.blockLight.chroma(LightFixture::coord({0, 0, 0})));
 }
 
+TEST(block_light_lava) {
+    LightFixture f;
+    f.air({0, 0, 0});
+    f.air({1, 0, 0});
+    auto& source = f.tile(15, 8, 8);
+    source.liquid = LiquidType::Lava;
+    source.liquidLevel = 255;
+    f.chunks.waterChanged.emit(f.coord({0, 0, 0}));
+    f.relight();
+    CHECK(f.light(16, 8, 8) > f.light(18, 8, 8));
+    CHECK(f.light(18, 8, 8) > 0);
+    CHECK(f.blockLight.chroma(f.coord({1, 0, 0})));
+    f.expect(20, 8, 8, 0);
+    source.liquid = LiquidType::None;
+    source.liquidLevel = 0;
+    f.chunks.waterChanged.emit(f.coord({0, 0, 0}));
+    f.relight();
+    f.expect(16, 8, 8, 0);
+}
+
 TEST(block_light_wall_shadow) {
     LightFixture f;
     f.air({0, 0, 0});

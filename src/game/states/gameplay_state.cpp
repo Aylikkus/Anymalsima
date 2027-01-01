@@ -3919,6 +3919,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
     }
 
     camera.underwater = terrainLod->eyeUnderwater();
+    camera.waterline = terrainLod->eyeWaterline();
     snowTerrain->resetQueries();
     const auto viewport = context.getWindowSize();
     {
@@ -4062,7 +4063,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
                     imageRelativeTransform(eye, wx, wy + waterOffset, wz,
                                            rotate, Chunk::SIZE_X,
                                            Chunk::SIZE_Z),
-                    DrawLayer::GAME);
+                    DrawLayer::GAME_LIQUID);
         };
         if (world->isSphere()) {
             // Enumerate signed chunk images around the eye. A side midpoint

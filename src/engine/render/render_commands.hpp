@@ -16,6 +16,7 @@ using FontId = uint32_t;
 enum class DrawLayer {
     UI,
     GAME,
+    GAME_LIQUID,
     // World-space additive glow (light glare): drawn after GAME in its own
     // view, depth-tested against the world but never writing depth.
     GAME_GLOW,
@@ -129,11 +130,11 @@ enum class CommandType {
     PopClip
 };
 
-using CommandVariant = std::variant<DrawRectCmd, DrawSpriteCmd, DrawTextCmd,
-                                    DrawTextLayoutCmd, DrawVertexBufferCmd,
-                                    DrawAtlasPlanetCmd,
-                                    ClipRectCmd  // PushClip/PopClip
-                                    >;
+using CommandVariant =
+    std::variant<DrawRectCmd, DrawSpriteCmd, DrawTextCmd, DrawTextLayoutCmd,
+                 DrawVertexBufferCmd, DrawAtlasPlanetCmd,
+                 ClipRectCmd  // PushClip/PopClip
+                 >;
 
 struct Command {
     CommandType type;

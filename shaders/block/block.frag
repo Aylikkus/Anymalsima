@@ -118,12 +118,17 @@ void main()
     vec3 normal = geometric;
     // The mesh stores canonical flow and normals. Image translations are
     // whole 128-tile periods, so omit K to preserve sub-tile precision.
+    vec3 sun = surfaceTurnNormal(surfaceSunDirection());
+    float opacity = 1.0;
     vec3 liquid = surfaceTurnNormal(phase);
     if (v_layer < -4.5) {
         color = surfaceLavaColor(liquid, materialNormal, v_cover, v_layer < -5.5);
     } else if (v_layer < -1.5) {
+        // The underside closing a gap over a ramp is visible only
+        // from the air pocket below, never through the water above.
+        if (materialNormal.y < -0.5 && v_position.y < 0.0) discard;
         color = surfaceWaterColor(liquid, v_position, materialNormal, v_cover,
-                                  v_layer < -2.5, v_color0);
+                                  v_layer < -2.5, v_color0, sun, opacity);
     } else {
         const vec3 material = surfaceMaterialPosition(
             u_image_frame.w > 0.5 ? phase : v_tex_position);
@@ -216,7 +221,7 @@ void main()
     // Water receives the same sky as the air above it on both sides of
     // the LOD boundary. The refined field is zero inside solid caps.
     if (v_layer >= -4.5) {
-        float coarse = waterSky * surfaceDiffuseSky(v_position, geometric);
+        float coarse = waterSky < 1.0 ? 0.0 : surfaceDiffuseSky(v_position, geometric);
         // The coarse ground sample can be inside the trunk. Estimate the
         // outward half of the sky at three points beyond the bark, within
         // the 48-tile reach of the detailed rays. Only diffuse fill can
@@ -246,7 +251,7 @@ void main()
                 skyExposure.x = light.x;
             }
         }
-        if (u_light_chunk.w > 0.5 && u_light_chunk.w < 1.5) {
+        if (u_light_chunk.w > 0.5) {
             vec3 texel = clamp(v_light, vec3_splat(LIGHT_MIN), vec3_splat(LIGHT_MAX));
             vec4 skyCell = texture3D(u_cover_volume,
                                      (texel + u_light_slot.xyz) * LIGHT_PAGE_INV);
@@ -297,11 +302,10 @@ void main()
             min(topCell.r, topSkyCell.b + topCell.r * (1.0 - topSkyCell.a));
         topSkyExposure.y = topSkyCell.g;
     }
-    vec3 sun = surfaceTurnNormal(surfaceSunDirection());
     vec3 unlit = color;
     color = surfaceLight(v_position, geometric, normal, color, light, tint, blockDir,
                          blockDirStrength, far, soft, sun, skyExposure,
                          topSkyExposure);
     if (v_layer < -4.5) color = moltenLight(unlit, color);
-    gl_FragColor = vec4(surfaceFog(v_position, color, sun), 1.0);
+    gl_FragColor = vec4(surfaceFog(v_position, color, sun), opacity);
 }

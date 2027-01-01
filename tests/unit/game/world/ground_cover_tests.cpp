@@ -557,6 +557,28 @@ TEST(cover_mesh_faces) {
     EQUAL(coveredSide, 3, "covered side strips");
 }
 
+TEST(cover_volume_pending_water) {
+    Chunk chunk{};
+    auto& tile = chunk.tiles[5][4][0];
+    tile.liquid = LiquidType::Water;
+    tile.liquidLevel = 255;
+    LightVolume::CoverCells cells{};
+    LightVolume::encodeCover(chunk, cells);
+    std::array<const LightVolume::CoverCells*, 27> neighborhood{};
+    neighborhood[LightVolume::neighbor(0, 0, 0)] = &cells;
+    LightVolume::Volume sky{}, light{};
+    const int i = LightVolume::texelIndex(1, 5, 6);
+    light[i] = 51;
+    LightVolume::buildCover(neighborhood, sky, light);
+    CHECK(sky[i] == 0 && sky[i + 1] == 0 && sky[i + 2] == 51);
+    CHECK(sky[i + 3] == 255);
+    CHECK(sky[LightVolume::texelIndex(0, 5, 6) + 3] == 255);
+    CHECK(sky[LightVolume::texelIndex(2, 5, 6) + 3] == 0);
+    sky[i + 2] = 34;
+    LightVolume::buildCover(neighborhood, sky, light);
+    CHECK(sky[i + 2] == 34);
+}
+
 TEST(cover_volume_dilation) {
     Chunk chunk{};
     for (int z = 0; z < Chunk::SIZE_Z; ++z)
@@ -572,10 +594,10 @@ TEST(cover_volume_dilation) {
     EQUAL(int(cells[LightVolume::coverCellIndex(7, 3, 5)]), 0, "raw: none");
     std::array<const LightVolume::CoverCells*, 27> neighborhood{};
     neighborhood[LightVolume::neighbor(0, 0, 0)] = &cells;
-    LightVolume::CoverVolume volume{};
-    LightVolume::buildCover(neighborhood, volume);
+    LightVolume::Volume volume{}, light{};
+    LightVolume::buildCover(neighborhood, volume, light);
     const auto at = [&](int x, int y, int z) {
-        return int(volume[LightVolume::coverTexelIndex(x + 1, y + 1, z + 1)]);
+        return int(volume[LightVolume::texelIndex(x + 1, y + 1, z + 1)]);
     };
     EQUAL(at(5, 3, 5), 255, "covered tile");
     EQUAL(at(5, 4, 5), 255, "air above the cover");
@@ -586,7 +608,7 @@ TEST(cover_volume_dilation) {
     // Missing neighbours repeat the edge.
     chunk.tiles[5][3][0].setCover(1, 15);
     LightVolume::encodeCover(chunk, cells);
-    LightVolume::buildCover(neighborhood, volume);
+    LightVolume::buildCover(neighborhood, volume, light);
     EQUAL(at(-1, 3, 5), 255, "border repeats the edge cell");
 }
 

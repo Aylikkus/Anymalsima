@@ -18,6 +18,6 @@ TEST(sunlight_generated_ocean) {
     CHECK(f.tile(8, SEA_LEVEL_Y - 1, 8).isLiquid());
     f.light();
     f.expectSun(8, SEA_LEVEL_Y, 8, 15);
-    f.expectSun(8, SEA_LEVEL_Y - 1, 8, 7);
-    f.expectSun(8, SEA_LEVEL_Y - 2, 8, 0);
+    f.expectSun(8, SEA_LEVEL_Y - 1, 8, 14);
+    f.expectSun(8, SEA_LEVEL_Y - 2, 8, 13);
 }

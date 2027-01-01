@@ -583,7 +583,7 @@ set(world_cases
     mesh_shape_chunk_interfaces
     mesh_skips_hidden_chunks
     mesh_local_positions_overlap
-    mesh_river_step_edges
+    mesh_sea_depth_at_slab_boundary mesh_river_step_edges
     mesh_water_side_joins_partial_blocks_across_chunk_edge
     mesh_waterfall_covers_partial_cliff_face
     mesh_excavated_river_drop_joins_across_slabs
@@ -826,7 +826,7 @@ foreach(case IN LISTS boundary_cases)
         LABELS "integration;gameplay;world;threading" TIMEOUT 15)
 endforeach()
 set(block_light_cases
-    block_light_round_falloff block_light_wall_shadow
+    block_light_round_falloff block_light_lava block_light_wall_shadow
     block_light_soft_shadow_and_translucency block_light_chunk_seam
     block_light_late_neighbor block_light_removal_clears block_light_color
     block_light_spotlight block_light_far_registry
@@ -1037,7 +1037,7 @@ foreach(case cover_generation_surface_only cover_dry_water_region_columns
              cover_submerged_columns_use_underwater_profile
              cover_cliff_lip cover_cliff_floor cover_wraps_seam cover_mesh_faces
              cover_shape_surfaces cover_sphere_folds
-             cover_volume_dilation cover_cleared_by_edits
+             cover_volume_dilation cover_volume_pending_water cover_cleared_by_edits
              cover_lod_matches_detail cover_tint_packing)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES

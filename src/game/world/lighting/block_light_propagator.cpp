@@ -13,6 +13,13 @@ namespace {
 constexpr int R = BlockLightPropagator::Range;
 constexpr int Side = 2 * R + 1;  // per-emitter search box
 constexpr int MaxCost = 63;
+// LocalEmitter block zero is reserved for molten liquid. Keep it out of
+// the persistent block registry and the expensive per-light glare pass.
+constexpr LightEmission LavaGlow{.radius = 4.5f,
+                                 .falloff = 1.6f,
+                                 .intensity = .92f,
+                                 .color = {1.f, .29f, .045f},
+                                 .cone = {}};
 // Opacity of cells outside the loaded area: impassable, never lit.
 using voxel_light::Steps;
 
@@ -31,7 +38,7 @@ BlockLightPropagator::BlockLightPropagator(ChunkManager& chunks,
         if (block.light && block.light->emits())
             emissions[block.id] = &*block.light;
     waterConnection = chunks.waterChanged.connect(
-        [this](const ChunkCoord& coord) { invalidateAround(coord, false); });
+        [this](const ChunkCoord& coord) { rescans.insert(coord); });
     readyConnection = chunks.becameReady.connect(
         [this](const ChunkCoord& coord) { ready(coord); });
     removedConnection = chunks.removed.connect(
@@ -113,6 +120,9 @@ std::shared_ptr<const BlockLightPropagator::Inputs> BlockLightPropagator::scan(
     auto inputs = std::make_shared<Inputs>();
     std::vector<uint8_t> opacity(Cells);
     bool uniform = true;
+    // Group adjacent lava into 2x2x2 cells. Prefer the highest sample
+    // to illuminate the air over a pool instead of its interior.
+    std::array<uint16_t, Cells / 8> lava{};
     const auto fullCells = chunks.fullCells();
     const bool found = chunks.withChunkLocked(coord, [&](const Chunk& chunk) {
         voxel_light::OpacityTable byBlock{};
@@ -126,19 +136,25 @@ std::shared_ptr<const BlockLightPropagator::Inputs> BlockLightPropagator::scan(
             const auto cells = fullCells->chunkCells(bucket);
             inputs->fullCells.assign(cells.begin(), cells.end());
         }
-        for (int z = 0; z < Chunk::SIZE_Z; ++z)
-            for (int y = 0; y < Chunk::SIZE_Y; ++y)
+        for (int y = 0; y < Chunk::SIZE_Y; ++y)
+            for (int z = 0; z < Chunk::SIZE_Z; ++z)
                 for (int x = 0; x < Chunk::SIZE_X; ++x) {
                     const Tile& tile = chunk.tiles[z][y][x];
                     const int i = index(x, y, z);
                     opacity[i] = tileOpacity(tile, blocks);
                     uniform &= opacity[i] == opacity[0];
+                    if (tile.liquid == LiquidType::Lava)
+                        lava[((z / 2) * (Chunk::SIZE_Y / 2) + y / 2) *
+                                 (Chunk::SIZE_X / 2) +
+                             x / 2] = uint16_t(i + 1);
                     if (tile.block_id && emissions[tile.block_id])
                         inputs->emitters.push_back(
                             {uint16_t(i), tile.block_id});
                 }
     });
     if (!found) return nullptr;
+    for (auto sample : lava)
+        if (sample) inputs->emitters.push_back({uint16_t(sample - 1), 0});
     if (uniform)
         inputs->uniform = opacity[0];
     else
@@ -221,6 +237,7 @@ void BlockLightPropagator::reconcileRegistry(const ChunkCoord& coord,
                          int(coord.z) * Chunk::SIZE_Z};
     std::unordered_set<TilePos> present;
     for (const auto& e : inputs.emitters) {
+        if (!e.block) continue;
         const auto& emission = *emissions[e.block];
         const int x = e.cell % Chunk::SIZE_X,
                   y = (e.cell / Chunk::SIZE_X) % Chunk::SIZE_Y,
@@ -378,8 +395,11 @@ BlockLightPropagator::Input BlockLightPropagator::snapshot(
                     const int gx = gap(emitter.x, Chunk::SIZE_X),
                               gy = gap(emitter.y, Chunk::SIZE_Y),
                               gz = gap(emitter.z, Chunk::SIZE_Z);
-                    if (gx * gx + gy * gy + gz * gz > R * R) continue;
-                    emitter.emission = *emissions[e.block];
+                    const auto& source =
+                        e.block ? *emissions[e.block] : LavaGlow;
+                    const float radius = std::min(float(R), source.radius);
+                    if (gx * gx + gy * gy + gz * gz > radius * radius) continue;
+                    emitter.emission = source;
                     if (emitter.emission.cone) {
                         auto forward = emitter.emission.cone->direction;
                         if (rotated) {

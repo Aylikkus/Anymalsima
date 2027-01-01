@@ -132,11 +132,11 @@ TEST(sunlight_cross_water) {
     auto& tile = f.tile(15, 20, 8);
     tile.liquid = LiquidType::Water;
     tile.liquidLevel = 255;
-    tile.block_id = 2;  // combined opacity is max(3, 8), not 11
+    tile.block_id = 2;  // combined opacity is max(3, 1)
     f.light();
     f.expectSun(15, 20, 8, 14);
-    f.expectSun(16, 20, 8, 6);
-    f.expectSun(17, 20, 8, 5);
+    f.expectSun(16, 20, 8, 11);
+    f.expectSun(17, 20, 8, 10);
 }
 
 TEST(sunlight_receding_water) {
@@ -148,12 +148,18 @@ TEST(sunlight_receding_water) {
     lower.liquid = upper.liquid = LiquidType::Water;
     lower.liquidLevel = upper.liquidLevel = 255;
     f.light();
-    f.expectSun(8, 20, 8, 0);
+    f.expectSun(8, 20, 8, 13);
 
     upper.liquidLevel = 96;
     f.sunlight.markColumnDirty(0, 0);
     f.light();
-    f.expectSun(8, 20, 8, 3);
+    f.expectSun(8, 20, 8, 13);
+
+    upper.liquid = LiquidType::None;
+    upper.liquidLevel = 0;
+    f.sunlight.markColumnDirty(0, 0);
+    f.light();
+    f.expectSun(8, 20, 8, 14);
 }
 
 TEST(sunlight_cross_competing_sources) {

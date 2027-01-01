@@ -147,7 +147,7 @@ void Renderer::beginFrame() {
                       bgfx::ViewMode::DepthDescending);
     // Translucent models, clouds and precipitation share world depth.
     for (const auto weather :
-         {RenderViews::Translucent, RenderViews::Clouds,
+         {RenderViews::Liquid, RenderViews::Translucent, RenderViews::Clouds,
           RenderViews::DistantWeather, RenderViews::Weather}) {
         bgfx::setViewClear(weather, BGFX_CLEAR_NONE);
         bgfx::setViewTransform(weather, view_g, proj_g);
@@ -433,6 +433,13 @@ void Renderer::drawVB(const DrawVertexBufferCmd &cmd) {
             view = 0;
             state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                     BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS;
+            break;
+        case DrawLayer::GAME_LIQUID:
+            // Composite over completed terrain. Keep the surface depth for
+            // clouds, weather and glare. Molten fragments output alpha one.
+            view = RenderViews::Liquid;
+            state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_Z |
+                    BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_BLEND_ALPHA;
             break;
         case DrawLayer::GAME_GLOW:
             view = RenderViews::Glow;

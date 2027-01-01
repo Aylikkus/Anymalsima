@@ -54,7 +54,7 @@ TEST(light_volume_encoding) {
     water.liquid = LiquidType::Water;
     water.lightLevel.sun_exposure = 7;
     EQUAL(int(tileOpacity(opaque, blocks)), 15, "opaque block");
-    EQUAL(int(tileOpacity(water, blocks)), 8, "water");
+    EQUAL(int(tileOpacity(water, blocks)), 1, "water");
 
     Cells cells{};
     LightVolume::encode(chunk, blocks, nullptr, cells);
@@ -212,7 +212,16 @@ TEST(light_volume_estimated_partial_surface) {
     LightVolume::encode(chunk, assets.getStorage<Block>(), nullptr, cells);
     expectSame(cell(cells, 0, 4, 0), {255, 0}, "open ramp before sweep");
     expectSame(cell(cells, 1, top, 0), {255, 0}, "slab at chunk ceiling");
-    expectSame(cell(cells, 2, 4, 0), {7 * 17, 0}, "submerged slab");
+    expectSame(cell(cells, 2, 4, 0), {14 * 17, 0}, "submerged slab");
     expectSame(cell(cells, 3, top, 0), {0, 0}, "buried ramp");
     expectSame(cell(cells, 0, 3, 0), {0, 0}, "no sky below ramp");
+
+    // An unloaded upper slab must not make the initial estimate black.
+    for (int y = 0; y <= top; ++y)
+        chunk.tiles[0][y][4].liquid = LiquidType::Water;
+    voxel_light::estimateSkyColumn(chunk, 4, 0, top, -1, WaterSurface{top + 6});
+    EQUAL(int(chunk.tiles[0][top][4].lightLevel.sun_exposure), 10,
+          "five overlying water cells");
+    EQUAL(int(chunk.tiles[0][top - 9][4].lightLevel.sun_exposure), 1,
+          "last lit water cell");
 }

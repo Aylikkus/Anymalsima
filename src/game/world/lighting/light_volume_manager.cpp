@@ -216,10 +216,9 @@ void LightVolumeManager::rebuild(const ChunkCoord& coord, const Slot& slot) {
         });
     if (!neighborhood[LightVolume::neighbor(0, 0, 0)]) return;
     LightVolume::build(neighborhood, scratch, rotated);
-    LightVolume::buildCover(coverNeighborhood, coverScratch, rotated);
     LightVolume::build(sky, surfaceScratch, rotated);
-    for (size_t i = 0; i < coverScratch.size(); ++i)
-        surfaceScratch[4 * i] = coverScratch[i];
+    LightVolume::buildCover(coverNeighborhood, surfaceScratch, scratch,
+                            rotated);
 
     const int sx = slot.index % SlotsX;
     const int sy = (slot.index / SlotsX) % SlotsY;

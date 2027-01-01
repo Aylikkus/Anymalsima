@@ -12,9 +12,10 @@ enum class LiquidType : uint8_t {
 
 enum class WaterOrigin : uint8_t { Independent, Reservoir, Local };
 
-constexpr int waterOpacity(uint8_t fill) {
-    // Legacy water used a zero level for a full cell.
-    return fill ? (8 * fill + 254) / 255 : 8;
+constexpr int waterOpacity(uint8_t /*fill*/) {
+    // Smallest nonzero loss in the four-bit light field, even for a
+    // partially filled cell. Match surfaceWaterSky in world_surface.sh.
+    return 1;
 }
 
 struct TileLightning {

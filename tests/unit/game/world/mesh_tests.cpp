@@ -53,6 +53,30 @@ TEST(mesh_isolated_block) {
     expectQuads(mesh(chunk), 6);
 }
 
+TEST(mesh_sea_depth_at_slab_boundary) {
+    const test::Assets assets;
+    Chunk chunk;
+    const Tile air;
+    const Tile water{
+        .liquid = LiquidType::Water, .liquidLevel = 255, .lightLevel = {}};
+    chunk.tiles[7][0][7] = water;
+    ChunkMesher mesher(assets);
+    const auto result = mesher.build(
+        chunk, {0, 2, 0},
+        [&](int, int y, int) { return y < 32 ? &water : &air; }, {}, {},
+        [](int, int) {
+            return std::pair{20, WaterSurface{33, 1, 0, {}, false, 255}};
+        });
+    size_t tops = 0;
+    for (const auto& vertex : result.water.vertices) {
+        if (vertex.ny < .99f) continue;
+        ++tops;
+        EQUAL(vertex.tint >> 24, 255u, "deep sea above a slab boundary");
+        EQUAL((vertex.tint >> 16) & 255u, 0u, "ocean ripples");
+    }
+    EQUAL(tops, size_t(4), "single sea top");
+}
+
 TEST(mesh_river_step_edges) {
     const test::Assets assets;
     const Tile air;
@@ -294,6 +318,18 @@ TEST(mesh_water_top_clips_to_rotated_ramp) {
             CHECK(std::abs(a.y - (3 + 128.f / 255)) < .0001f);
         }
         CHECK(std::abs(surface - 128.f / 255) < .0001f);
+
+        // Submerging the ramp must leave only the actual free surface.
+        chunk.tiles[2][3][15].liquidLevel = 255;
+        chunk.tiles[2][4][15] = Tile{
+            .liquid = LiquidType::Water, .liquidLevel = 255, .lightLevel = {}};
+        const auto flooded = mesh(chunk);
+        CHECK(area(flooded.water, [](const auto& v) {
+                  return std::abs(v.ny) > .99f && v.y == 4;
+              }) == 0);
+        CHECK(area(flooded.water,
+                   [](const auto& v) { return v.ny > .99f && v.y == 5; }) == 1);
+        chunk.tiles[2][4][15] = {};
     }
 }
 
@@ -538,6 +574,86 @@ TEST(mesh_liquid_shared_motion_and_pool_edges) {
         ramp |= v.ny > 0 && v.u == -1;
     }
     CHECK(bridge && ramp);
+    // No interior cap or gap once the short-lived transfer expires.
+    const auto settled = mesher.build(fall, {}, halo);
+    bool joined = false;
+    for (const auto& v : settled.water.vertices) {
+        if (v.ny > 0) CHECK(v.y > 5);
+        if (v.ny == 0 && v.y == 5) joined = true;
+        CHECK(v.layer == LiquidLayer::LavaFlow);
+    }
+    CHECK(joined);
+
+    Chunk steps;
+    steps.tiles[5][5][5] = lower;
+    steps.tiles[5][4][5].block_id = 1;
+    steps.tiles[5][4][4] = lower;
+    const auto front = [](const auto& v) {
+        return v.nx < -.99f && std::abs(v.x - 4.82f) < .001f;
+    };
+    for (const auto* events :
+         {&motions, static_cast<ChunkMesher::LiquidMotions*>(nullptr)}) {
+        const auto ledge =
+            mesher.build(steps, {}, halo, {}, {}, {}, nullptr, events);
+        CHECK(std::abs(area(ledge.water, front) - 1.f) < .001f);
+        for (int sign : {-1, 1}) {
+            const float side = area(ledge.water, [sign](const auto& v) {
+                return sign * v.nz > .99f && v.x >= 4.81f && v.x <= 5;
+            });
+            CHECK(std::abs(side - .18f) < .001f);
+        }
+        for (const auto& v : ledge.water.vertices)
+            CHECK(v.layer == LiquidLayer::LavaFlow);
+    }
+    const auto emptyLip = mesher.build(steps, {}, halo);
+    steps.tiles[5][5][4] = lower;
+    steps.tiles[5][5][4].liquidLevel = 1;
+    const auto wetLip = mesher.build(steps, {}, halo);
+    CHECK(emptyLip.water.indices == wetLip.water.indices);
+    CHECK(emptyLip.water.vertices.size() == wetLip.water.vertices.size());
+    for (size_t i = 0; i < emptyLip.water.vertices.size(); ++i) {
+        const auto& a = emptyLip.water.vertices[i];
+        const auto& b = wetLip.water.vertices[i];
+        CHECK(a.x == b.x && a.y == b.y && a.z == b.z && a.layer == b.layer);
+    }
+    steps.tiles[5][5][4] = {};
+    steps.tiles[5][5][4].block_id = 1;
+    CHECK(area(mesher.build(steps, {}, halo).water, front) == 0);
+    // A deeper channel has a full air cell between the lip and pool.
+    steps.tiles[5][5][4] = {};
+    steps.tiles[5][4][4] = {};
+    steps.tiles[5][3][4] = lower;
+    steps.tiles[5][3][5].block_id = 1;
+    const auto deep = mesher.build(steps, {}, halo);
+    CHECK(std::abs(area(deep.water, front) - 2.f) < .001f);
+    for (const auto& v : deep.water.vertices) {
+        if (v.ny > .99f && v.y > 5) CHECK(v.u == -1 && v.v == 0);
+        if (front(v)) CHECK(v.layer == LiquidLayer::LavaFlow);
+    }
+    steps.tiles[5][4][4] = lower;
+    const auto inFlight = mesher.build(steps, {}, halo);
+    CHECK(inFlight.water.indices == deep.water.indices);
+    CHECK(std::abs(area(inFlight.water, front) - 2.f) < .001f);
+    steps.tiles[5][4][4] = {};
+    steps.tiles[5][4][4].block_id = 1;
+    CHECK(area(mesher.build(steps, {}, halo).water, front) == 0);
+    steps.tiles[5][4][4] =
+        Tile{.liquid = LiquidType::Water, .liquidLevel = 255, .lightLevel = {}};
+    CHECK(area(mesher.build(steps, {}, halo).water, front) == 0);
+
+    Chunk border;
+    border.tiles[5][1][15] = lower;
+    border.tiles[5][0][15].block_id = 1;
+    const auto across =
+        mesher.build(border, {0, 1, 0}, [&](int x, int y, int z) {
+            return x == 16 && y == 15 && z == 5 ? &lower : &air;
+        });
+    CHECK(std::abs(area(across.water,
+                        [](const auto& v) {
+                            return v.nx > .99f &&
+                                   std::abs(v.x - 16.18f) < .001f;
+                        }) -
+                   2.f) < .001f);
     CHECK(moving.waterTops.empty() && moving.lakeSurface.mixed);
 }
 

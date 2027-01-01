@@ -15,9 +15,10 @@ void main()
     vec3 phase = relative + u_world_eye.xyz;
     vec3 vertex = a_position;
     if (a_texcoord1 < -2.5 && a_texcoord1 > -3.5)
-        vertex.y += min(1.0, length(a_texcoord0)) * riverRise(phase.xz);
+        vertex.y += riverOffset(relative, phase.xz, a_texcoord0);
     gl_Position = mul(u_modelViewProj, vec4(vertex, 1.0));
     v_position = relative;
+    v_position.y += vertex.y - a_position.y;
     bool loose = a_tangent.z > 1.5 && a_tangent.x < 2.0;
     v_normal = loose ? mul(u_model[0], vec4(a_normal, 0.0)).xyz : a_normal;
     v_tex_position = loose ? a_position : phase;

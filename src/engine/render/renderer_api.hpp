@@ -49,6 +49,8 @@ struct Camera {
     float viewDistance = 4096.f;
     bool terrainSky = false;
     bool underwater = false;
+    // Two plus signed immersion in near-plane units, with a minimum of 0.
+    float waterline = 0;
     SkyState sky{};
     float nearPlane = 1.f;
     struct WeatherMap {

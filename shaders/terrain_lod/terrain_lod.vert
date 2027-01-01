@@ -36,7 +36,8 @@ void main()
     v_position = mul(u_model[0], vec4(a_position, 1.0)).xyz;
     v_patch = a_position.xz;
     if (a_texcoord1 < -2.5 && a_texcoord1 > -3.5)
-        vertex.y += min(1.0, length(a_texcoord0)) * riverRise(v_position.xz + u_world_eye.xz);
+        vertex.y += riverOffset(v_position, v_position.xz + u_world_eye.xz, a_texcoord0);
+    v_position.y += vertex.y - a_position.y;
     if (a_texcoord1 >= -1.0 && a_tangent.z > 0.0) {
         vec2 atlas = mod(u_lod_sun_frame.xy + a_position.xz, vec2_splat(128.0));
         float gust = sin(dot(atlas, vec2(4.0, 3.0)) * 0.049087385 + u_world_water.x * 1.7);

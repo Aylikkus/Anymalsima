@@ -89,26 +89,38 @@ void build(const std::array<const Cells*, 27>& chunks, Volume& out,
                       });
 }
 
+constexpr uint8_t WaterProbe = 0x80;
+
 void encodeCover(const Chunk& chunk, CoverCells& out) {
     for (int z = 0; z < CellsZ; ++z)
         for (int y = 0; y < CellsY; ++y)
             for (int x = 0; x < CellsX; ++x) {
                 const auto& tile = chunk.tiles[z][y][x];
                 out[coverCellIndex(x, y, z)] =
-                    tile.cover ? uint8_t(1 + tile.coverDensity()) : 0;
+                    (tile.cover ? 1 + tile.coverDensity() : 0) |
+                    (tile.liquid == LiquidType::Water ? WaterProbe : 0);
             }
 }
 
-void buildCover(const std::array<const CoverCells*, 27>& chunks,
-                CoverVolume& out, const std::array<bool, 27>& rotated) {
+void buildCover(const std::array<const CoverCells*, 27>& chunks, Volume& sky,
+                const Volume& light, const std::array<bool, 27>& rotated) {
     // Raw values first (border included), then fill uncovered cells from
     // the covered tile below or above.
     CoverVolume raw;
     forBorderedVolume(chunks, rotated,
                       [&](int tx, int ty, int tz, const CoverCells& source,
                           int cx, int cy, int cz) {
+                          const auto value = source[coverCellIndex(cx, cy, cz)];
                           raw[coverTexelIndex(tx, ty, tz)] =
-                              source[coverCellIndex(cx, cy, cz)];
+                              value & ~WaterProbe;
+                          // Water receives attenuated voxel light without
+                          // open-air diffuse fill, even during streaming.
+                          const int i = texelIndex(tx, ty, tz);
+                          if ((value & WaterProbe) && !sky[i + 3]) {
+                              sky[i + 1] = 0;
+                              sky[i + 2] = light[i];
+                              sky[i + 3] = 255;
+                          }
                       });
     for (int tz = 0; tz < SizeZ; ++tz)
         for (int ty = 0; ty < SizeY; ++ty)
@@ -118,7 +130,7 @@ void buildCover(const std::array<const CoverCells*, 27>& chunks,
                     value = raw[coverTexelIndex(tx, ty - 1, tz)];
                 if (!value && ty + 1 < SizeY)
                     value = raw[coverTexelIndex(tx, ty + 1, tz)];
-                out[coverTexelIndex(tx, ty, tz)] =
+                sky[texelIndex(tx, ty, tz)] =
                     value ? uint8_t((value - 1) * 17) : 0;
             }
 }

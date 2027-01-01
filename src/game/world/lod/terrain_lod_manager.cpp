@@ -1778,27 +1778,78 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     flowSeconds = std::chrono::duration<double>(
                       std::chrono::steady_clock::now() - flowStart)
                       .count();
-    underwater = false;
+    // Find the free surface even when the eye is just above a full cell
+    // or just below a slab boundary. The shader tests individual near rays.
+    const float near = camera.nearPlane;
+    waterline = 0;
+    const auto setLevel = [&](double level) {
+        waterline = std::max(0.f, 2.f + float(level - eye.y) / near);
+    };
+    const auto riverLevel = [&](const WaterSurface& stage) {
+        std::array<Vec2, 4> currents;
+        auto h = stage.riverCorners(
+            x, z, [&](int px, int pz) { return detailSampler.waterAt(px, pz); },
+            &currents);
+        for (int i = 0; i < 4; ++i) {
+            const auto v = currents[i];
+            h[i] += std::min(1.f, std::hypot(v.x, v.y)) *
+                    stage.surfaceRise(x % 16 + (i & 1), z % 16 + (i >> 1),
+                                      flowSeconds);
+        }
+        // Same diagonal as the detailed and proxy top triangles.
+        const float u = eye.x - x, v = eye.z - z;
+        return h[0] * (1 - std::max(u, v)) + h[3] * std::min(u, v) +
+               h[u > v ? 1 : 2] * std::abs(u - v);
+    };
     if (const Tile* tile = chunks.tileAt(x, y, z)) {
-        underwater = WaterSurface{}.submerged(eye.y, -1, tile);
-        // A partially solid cell owns only its open space. The eye inside
-        // the ramp, slab or wall is not submerged even when liquid shares
-        // the cell.
-        if (underwater) {
-            if (const auto cell = chunks.solidCellAt({x, y, z});
-                cell && cell->cell.usesGeometry() &&
-                cell->cell.geometry().contains(
-                    {float(eye.x - std::floor(eye.x)),
-                     float(eye.y - std::floor(eye.y)),
-                     float(eye.z - std::floor(eye.z))}))
-                underwater = false;
+        const auto blocked = [&] {
+            if (!tile->isSolid()) return false;
+            const auto cell = chunks.solidCellAt({x, y, z});
+            return !cell || !cell->cell.usesGeometry() ||
+                   cell->cell.geometry().contains(
+                       {float(eye.x - x), float(eye.y - y), float(eye.z - z)});
+        };
+        if (!blocked()) {
+            int top = y;
+            if (tile->liquid != LiquidType::Water && tile->isAir() &&
+                eye.y - y <= 2 * near + .6f)
+                tile = chunks.tileAt(x, --top, z);
+            if (tile && tile->liquid == LiquidType::Water) {
+                // Beyond the extinction distance the upward view is
+                // already fully fogged. Stop at a real air gap or lid.
+                while (top + 1 < eye.y + 48 &&
+                       WaterSurface::cellHeight(*tile) == 1.f) {
+                    const auto* above = chunks.tileAt(x, top + 1, z);
+                    if (!above || above->liquid != LiquidType::Water) {
+                        if (!above && tile->waterOrigin != WaterOrigin::Local) {
+                            const auto stage = detailSampler.waterAt(x, z);
+                            if (stage.topTile() > top) setLevel(stage.height());
+                        }
+                        break;
+                    }
+                    ++top;
+                    tile = above;
+                }
+                double level = top + WaterSurface::cellHeight(*tile);
+                if (tile->waterOrigin != WaterOrigin::Local &&
+                    std::abs(level - eye.y) < 2 * near + .6) {
+                    const auto stage = detailSampler.waterAt(x, z);
+                    if (stage.reach && stage.topTile() == top)
+                        level = riverLevel(stage);
+                }
+                if (waterline == 0) setLevel(level);
+            }
         }
     } else if (y >= 0 &&
                (periodZ > 0 || (z >= 0 && z < detailSampler.depth())) &&
                (periodX > 0 || (x >= 0 && x < detailSampler.width()))) {
-        underwater = detailSampler.submerged(x, z, eye.y, true);
+        const auto stage = detailSampler.waterAt(x, z);
+        if (stage.wet() && eye.y < stage.height() + 2 * near + .6 &&
+            eye.y >= detailSampler.groundBed(x, z) + 1)
+            setLevel(stage.reach ? riverLevel(stage) : stage.height());
     }
-    water.setVec4({flowSeconds, underwater ? 1.f : 0.f, debugEdges ? 1.f : 0.f,
+    underwater = waterline > 2.f;
+    water.setVec4({flowSeconds, waterline, debugEdges ? 1.f : 0.f,
                    world.isSphere() ? 1.f : 0.f});
     float view[16], proj[16], vp[16];
     const auto look = camera.direction();
@@ -1866,7 +1917,7 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                     ? imageRelativeTransform(eye, patchX, waterOffset, patchZ,
                                              rotate, p.size(), p.zExtent())
                     : relativeTransform(eye, patchX, waterOffset, patchZ),
-                DrawLayer::GAME);
+                DrawLayer::GAME_LIQUID);
     };
     for (const auto& p : drawn) {
         if (!world.isSphere()) {

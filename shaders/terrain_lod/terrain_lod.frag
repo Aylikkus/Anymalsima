@@ -136,12 +136,13 @@ void main()
     float layer = floor(v_layer + 0.5);
     // The mesh stores canonical flow and normals. Image translations are
     // whole 128-tile periods, so omit K to preserve sub-tile precision.
+    float opacity = 1.0;
     vec3 liquid = surfaceTurnNormal(phase);
     if (v_layer < -4.5) {
         color = surfaceLavaColor(liquid, materialNormal, v_cover, v_layer < -5.5);
     } else if (v_layer < -1.5) {
         color = surfaceWaterColor(liquid, v_position, materialNormal, v_cover,
-                                  v_layer < -2.5, v_color0);
+                                  v_layer < -2.5, v_color0, sun, opacity);
     } else {
         if (v_layer < -0.5) {
             vec2 patchSize = u_lod_patch.xy;
@@ -189,7 +190,9 @@ void main()
     float level = v_layer < -1.5 ? phase.y : encoded.x + 256.0 * encoded.y;
     float water = surfaceWaterSky(phase.y, level);
     float direct = water * surfaceStructureSky(v_position, normal);
-    float diffuse = water * surfaceDiffuseSky(v_position, normal);
+    // DiffuseVolumes leaves submerged cells to voxel sunlight. A second
+    // unoccluded sky fill here made deeper beds brighten at the handoff.
+    float diffuse = water < 1.0 ? 0.0 : surfaceDiffuseSky(v_position, normal);
     vec3 far = surfaceFarLight(v_position, surface, normal, 0.0)
              + surfaceLodLight(v_position);
     float soft = v_layer < -1.5 ? 0.78 : 0.0;
@@ -201,5 +204,5 @@ void main()
                          vec3_splat(1.0), normal, 0.0, far, soft, sun,
                          vec2(direct, diffuse));
     if (v_layer < -4.5) color = moltenLight(unlit, color);
-    gl_FragColor = vec4(surfaceFog(v_position, color, sun), 1.0);
+    gl_FragColor = vec4(surfaceFog(v_position, color, sun), opacity);
 }

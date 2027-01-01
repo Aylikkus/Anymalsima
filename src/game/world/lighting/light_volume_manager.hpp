@@ -128,7 +128,6 @@ class LightVolumeManager {
     bgfx::TextureFormat::Enum format = bgfx::TextureFormat::RGBA8;
     uint64_t frame = 1;
     LightVolume::Volume scratch;
-    LightVolume::CoverVolume coverScratch;
     LightVolume::Volume surfaceScratch;
     std::unique_ptr<DiffuseVolumes> diffuse;
 };

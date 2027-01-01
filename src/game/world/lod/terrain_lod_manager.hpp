@@ -43,6 +43,7 @@ class TerrainLodManager {
     ShaderProperty& waterUniform() { return water; }
     uint8_t surfaceFill(TilePos pos, const Tile& tile);
     float lakeMeshOffset(const LakeMeshSurface& surface);
+    float eyeWaterline() const { return waterline; }
     bool eyeUnderwater() const { return underwater; }
     // Uniforms appended to every distant terrain draw (lights): patches use
     // the terrain_lod program, joins and structures the block program. They
@@ -309,6 +310,7 @@ class TerrainLodManager {
     ShaderProperty water;
     float flowSeconds = 0;
     bool underwater = false;
+    float waterline = 0;
     bool debugEdges = false;
     // Normal maps: stage 3 in terrain_lod, stage 1 in the block program.
     ShaderProperty patchNormals, joinNormals;

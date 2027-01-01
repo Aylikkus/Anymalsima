@@ -208,8 +208,42 @@ Replace smooth LOD's unconditional sea-plane clip with water geometry
 clipped to the sampled wet footprint and actual patch terrain triangles.
 For the sea this can still be a flat plane. For later stages, treat geometry
 as a distinct CPU output so water-only updates can replace it independently.
-The first version can retain the opaque water material and existing world
-draw order. Share sampling at patch edges, use the same shifted X image as
+Water now blends over opaque ground in a separate pass and writes depth
+for subsequent weather and glare. Lava shares the pass with full opacity.
+The top face stores depth in alpha, ocean membership in blue (zero for
+sea) and waterfall churn in red. Both terrain meshes derive the depth of
+generated water from the bed even when the surface and bed occupy
+different chunks. A flooded ramp shares the water above it without an
+internal horizontal face. Only a dry opening needs a closing underside.
+River flow follows the velocity stored at each corner.
+
+The sky and world shaders compare the height of each ray at the near
+plane to the local surface. The camera passes two plus the immersion
+depth divided by the near distance, with zero as the minimum. Two
+places a level camera at the waterline. Values above four retain the
+depth needed to see through the surface from below. Upward rays leave
+the water at the local surface height. The sky and distant landscape
+fade into the same haze near the horizon. At a river the camera samples
+the four animated corner heights along the same diagonal as the mesh.
+Wave vertices around the near clip plane follow this local level and
+blend back to independent displacement over the next two tiles. Fog uses
+the displaced vertex position.
+
+Molten liquid contributes warm voxel light within 4.5 tiles. Each loaded
+two-by-two-by-two group contributes at most one source, selected from
+its highest lava cells. A liquid update refreshes the lighting snapshot
+so the glow follows a spill and clears as it cools. A falling sheet
+connects successive vertical deposits. At ledges the mesh traces the
+open column down to a lava landing up to 16 tiles below. Solid obstacles,
+other liquids and unknown cells interrupt the trace. The cap and sides
+join the upper current to the falling sheet. The shader scrolls bands
+downhill across the tread and vertically down the exposed front.
+The deposits keep the connection visible between transfers.
+Connected trickles have a minimum visible depth of a tenth of a tile.
+Small parcels passing over the edge or midway down a drop share the
+spill geometry. These adjustments leave the stored liquid unchanged.
+
+Share sampling at patch edges, use the same shifted X image as
 the terrain, and drive any water edge joins by the actual water silhouette.
 Build ground joins with ground heights. Check shadow submission with water
 separated so terrain and structure shadow casters stay correct.

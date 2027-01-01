@@ -89,8 +89,8 @@ A cell receives incoming light before its opacity reduces transmission through
 it. Indirect sunlight spreads through all six face neighbors, transmitting
 `max(0, incoming - max(1, current_cell_opacity))`. An opaque cell receives light
 on its surface but transmits none. The strongest contribution wins. Water
-opacity is up to 8 according to fill. Combined block/liquid opacity is their
-maximum.
+opacity is one level for every occupied cell. Combined block/liquid opacity is
+their maximum.
 
 Direct sources are separate from final sunlight. Indirect jobs solve a target
 chunk and a 14-tile halo from fresh direct sources, and publish only that target.
@@ -214,7 +214,9 @@ build/tests/lod_render_smoke /tmp/shapes 1200 shapes
 ```
 
 The river flyover starts at the mouth, crosses the X seam, approaches the
-waterfall during a remesh, and finishes below the landing's water surface.
+waterfall during a remesh, dives below the landing, then rises to the waterline.
+Phase 4 should show air and underwater fog together. Phases 5 and 6
+look across the submerged horizon and up through the sea surface.
 Compare the PPM captures for missing or doubled water, submerged banks,
 visible seams during handoff, and underwater fog.
 
@@ -229,7 +231,9 @@ Set `SMOKE_LIQUID_PAIR=1` to capture the same view at shader times 0 and
 PPM. River phase 2 faces the falling sheet. The lava scenes isolate a
 volcano at (6208, 6208) in a 96 by 96 region world. Phases 0 and 1 show
 day and night. Near scenes also excavate a chamber beneath the pool and
-advance the lava ledger for phase 2. Use High for this edit because the
+advance the lava ledger for phase 2. Set `SMOKE_LAVA_STEPS=1` to keep two
+ledges in the chamber and inspect the drop from each tread after 24 lava
+steps. Use High for this edit because the
 grouped terrain replacement can exceed the Low upload budget.
 
 ```bash

@@ -85,7 +85,7 @@ The definition stays the voxel rule used today, so existing tests and the
 look carry over:
 
 - **Direct:** light falls straight down at 15 and loses each tile's opacity
-  (`tileOpacity`: block opacity, water up to 8 according to fill) as it
+  (`tileOpacity`: block opacity, one level per occupied water cell) as it
   passes.
 - **Indirect:** from every lit cell, light spreads to the 6 neighbours,
   losing at least one level per step. Cube-only paths use the source
@@ -121,7 +121,8 @@ Columns are packed per chunk column (`sky::Tile`, 16x16) and built by
 
 - **Terrain:** the generated surface and projected water from
   `ChunkManager::columnSources`. Ground is opaque and water attenuates
-  according to its fill. No chunk is generated for it.
+  by one level per occupied cell, including the partial top. No chunk
+  is generated for it.
 - **Structures:** `structure_voxels::Column` shares its exact voxel tops with
   chunk generation. Ordinary structures use their highest voxel as the opaque
   top. Sources with positioned pieces report their exact bounds. Within those

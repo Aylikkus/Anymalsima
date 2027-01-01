@@ -129,7 +129,7 @@ TEST(sky_tile_build_sources) {
         std::vector<int> tiles(WORLD_HEIGHT_Y, 0);
         for (int y = 0; y <= SEA_LEVEL_Y - 3; ++y) tiles[size_t(y)] = 15;
         for (int y = SEA_LEVEL_Y - 2; y <= SEA_LEVEL_Y; ++y)
-            tiles[size_t(y)] = 8;
+            tiles[size_t(y)] = 1;
         EQUAL(mismatches(t.column(0), tiles), size_t(0), "sea");
     }
     // A receding river leaves a partly filled top cell.
@@ -138,8 +138,8 @@ TEST(sky_tile_build_sources) {
         in.opacity = &table;
         in.water[0] = {423, 0, 1, {1, 0}, false, 96};
         const auto t = sky::build(in);
-        EQUAL(int(t.direct(0, 421)), 11, "partial river top");
-        EQUAL(int(t.direct(0, 420)), 3, "river bed after drawdown");
+        EQUAL(int(t.direct(0, 421)), 14, "partial river top");
+        EQUAL(int(t.direct(0, 420)), 13, "river bed after drawdown");
     }
     // Wood of a tree over the ground.
     {
@@ -162,7 +162,7 @@ TEST(sky_tile_build_sources) {
         const auto t = sky::build(in);
         std::vector<int> tiles(WORLD_HEIGHT_Y, 0);
         for (int y = 0; y <= 412; ++y) tiles[size_t(y)] = 15;
-        for (int y = 413; y <= 414; ++y) tiles[size_t(y)] = 8;
+        for (int y = 413; y <= 414; ++y) tiles[size_t(y)] = 1;
         tiles[430] = tiles[431] = tiles[450] = 3;
         tiles[440] = 15;
         // Column 0 holds the structure; the others only the pit and pond.

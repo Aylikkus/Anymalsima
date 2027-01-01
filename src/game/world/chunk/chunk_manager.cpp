@@ -1815,17 +1815,37 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
         data = capture(coord, handle);
         const int offsets[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                    {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
-        for (const auto& offset : offsets) {
-            const int64_t y = int64_t{coord.y} + offset[1];
-            if (y < 0 || y >= Y_CHUNKS) continue;
+        const auto captureNeighbor = [&](int dx, int dy, int dz) {
+            const int64_t y = int64_t{coord.y} + dy;
+            if (y < 0 || y >= Y_CHUNKS) return;
             const ChunkImage image = topology().canonicalChunk(
-                int64_t{coord.x} + offset[0], y, int64_t{coord.z} + offset[2]);
+                int64_t{coord.x} + dx, y, int64_t{coord.z} + dz);
             const ChunkCoord neighbor{image.canonical.x, unsigned(y),
                                       image.canonical.z};
             if (const auto it = chunks.find(neighbor);
                 it != chunks.end() && it->second.state == ChunkState::Ready &&
                 !neighbors.contains(neighbor))
                 neighbors.emplace(neighbor, capture(neighbor, it->second));
+        };
+        for (const auto& [dx, dy, dz] : offsets) captureNeighbor(dx, dy, dz);
+        // A drop on a horizontal border can land in the slab diagonally
+        // below. Only copy the extra neighbors for lava on that border.
+        for (const auto& [dx, dy, dz] : offsets) {
+            if (dy) continue;
+            bool lava = false;
+            for (int y = 0; y < Chunk::SIZE_Y && !lava; ++y)
+                for (int t = 0; t < Chunk::SIZE_X; ++t) {
+                    const int x = dx ? (dx > 0 ? Chunk::SIZE_X - 1 : 0) : t;
+                    const int z = dz ? (dz > 0 ? Chunk::SIZE_Z - 1 : 0) : t;
+                    if (data.chunk->tiles[z][y][x].liquid == LiquidType::Lava) {
+                        lava = true;
+                        break;
+                    }
+                }
+            if (lava) {
+                captureNeighbor(dx, -1, dz);
+                captureNeighbor(dx, 1, dz);
+            }
         }
     }
     const auto column = columnInputs.find((uint64_t{coord.x} << 32) | coord.z);

@@ -6,6 +6,7 @@
 #include <limits>
 #include <unordered_map>
 
+#include "world/hydrology/lava_surface.hpp"
 #include "world/topology/surface_topology.hpp"
 
 namespace TerrainLod {
@@ -134,21 +135,64 @@ void moltenTile(Mesh& patch, SurfaceSampler& sampler, int x, int z) {
     if (!lava.top) return;
     patch.lakeSurface.mixed = true;
     const double a = x, b = x + 1, c = z, d = z + 1;
-    const float y = lava.top;
-    const auto layer =
-        lava.flow.x || lava.flow.y ? LiquidLayer::LavaFlow : LiquidLayer::Lava;
+    constexpr std::array<Vec2i, 4> sides{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+    std::array<SurfaceSampler::MoltenColumn, 4> neighbors;
+    bool connected = false;
+    Vec2 downhill{};
+    const auto drops = [&](const auto& other) {
+        return other.top > 0 && other.top < lava.bottom &&
+               other.top > lava.bottom - Chunk::SIZE_Y &&
+               std::floor(lava.bottom) == lava.bottom;
+    };
+    for (size_t i = 0; i < sides.size(); ++i) {
+        const auto [dx, dz] = sides[i];
+        neighbors[i] = sampler.moltenAt(x + dx, z + dz);
+        if (drops(neighbors[i])) {
+            downhill.x += dx;
+            downhill.y += dz;
+        }
+        connected |= neighbors[i].top > 0 &&
+                     std::abs(neighbors[i].top - lava.top) <= Chunk::SIZE_Y;
+    }
+    const bool trickle =
+        connected && lava.top - lava.bottom <= LavaSurface::Film;
+    const float y = trickle ? lava.bottom + LavaSurface::Film : lava.top;
+    const auto layer = lava.falling || lava.flow.x || lava.flow.y || trickle ||
+                               std::ranges::any_of(neighbors, drops)
+                           ? LiquidLayer::LavaFlow
+                           : LiquidLayer::Lava;
+    const float slope = std::hypot(downhill.x, downhill.y);
+    const Vec2 current =
+        slope > 0 ? Vec2{downhill.x / slope, downhill.y / slope} : lava.flow;
     quad(patch.water, {a, y, c}, {a, y, d}, {b, y, d}, {b, y, c}, layer,
-         lava.flow.x, lava.flow.y);
-    for (const auto [dx, dz] :
-         std::array<Vec2i, 4>{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}}) {
-        const auto neighbor = sampler.moltenAt(x + dx, z + dz);
-        const float low = std::max(lava.bottom, neighbor.top);
+         current.x, current.y);
+    for (size_t i = 0; i < sides.size(); ++i) {
+        const auto [dx, dz] = sides[i];
+        const auto neighbor = neighbors[i];
+        const float neighborY =
+            neighbor.top && std::abs(neighbor.top - lava.top) <= Chunk::SIZE_Y
+                ? std::max(neighbor.top, neighbor.bottom + LavaSurface::Film)
+                : neighbor.top;
+        if (drops(neighbor)) {
+            LavaSurface::spill(
+                dx, dz, neighborY - lava.bottom, y - lava.bottom,
+                [&](const auto& points, Vec3) {
+                    const auto at = [&](Vec3 p) {
+                        return Point{a + p.x, lava.bottom + p.y, c + p.z};
+                    };
+                    quad(patch.water, at(points[0]), at(points[1]),
+                         at(points[2]), at(points[3]), layer, current.x,
+                         current.y);
+                });
+            continue;
+        }
+        const float low = std::max(lava.bottom, neighborY);
         if (low >= y) continue;
         const double sx = a + (dx > 0 || dz > 0), sz = c + (dz > 0 || dx < 0);
         quad(patch.water, {sx, low, sz}, {sx, y, sz}, {sx - dz, y, sz + dx},
              {sx - dz, low, sz + dx},
-             lava.falling ? LiquidLayer::LavaFlow : layer, lava.flow.x,
-             lava.flow.y);
+             lava.falling ? LiquidLayer::LavaFlow : layer, current.x,
+             current.y);
     }
 }
 
@@ -169,7 +213,7 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
         const float layer = flowing ? (water.reach ? -3 : -4) : -2;
         const float u = flowing ? water.flow.x : -1;
         const int ground = sampler.groundBed(x, z);
-        const auto tint = WaterSurface::depthTint(y - ground - 1);
+        const auto tint = water.surfaceTint(y - ground - 1);
         const auto shape =
             water.topTile() == ground ? sampler.groundShape(x, z) : TileShape{};
         if (!shape.code()) {
@@ -205,7 +249,9 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
             continue;
         const auto other = sampler.waterAt(x + dx, z + dz);
         // Fade impact foam across the same landing edge as the detail mesh.
-        if (other.height() >= y + 1 &&
+        if (!(water.gradedRiver && other.gradedRiver &&
+              water.reach == other.reach) &&
+            other.height() >= y + 1 &&
             other.flow.x * dx + other.flow.y * dz < 0) {
             for (auto& v :
                  std::span(mesh.vertices).subspan(start, topEnd - start))
@@ -266,8 +312,8 @@ void channelWater(Mesh& patch, SurfaceSampler& sampler, int x, int z, int x1,
             if (sample.reach) sample = {};
         }
     const auto same = [](WaterSurface a, WaterSurface b) {
-        return a.height() == b.height() && a.reach == b.reach &&
-               a.flow == b.flow;
+        return a.height() == b.height() && a.body == b.body &&
+               a.reach == b.reach && a.flow == b.flow;
     };
     for (int zz = z; zz < z1; ++zz)
         for (int xx = x; xx < x1; ++xx) {
@@ -285,7 +331,7 @@ void channelWater(Mesh& patch, SurfaceSampler& sampler, int x, int z, int x1,
                  (water.flow.x || water.flow.y) ? (water.reach ? -3 : -4) : -2,
                  (water.flow.x || water.flow.y) ? water.flow.x : -1,
                  water.flow.y,
-                 WaterSurface::depthTint(y - sampler.height(xx, zz) - 1));
+                 water.surfaceTint(y - sampler.height(xx, zz) - 1));
             for (int iz = zz; iz < endZ; ++iz)
                 for (int ix = xx; ix < endX; ++ix) at(ix, iz) = {};
         }
@@ -1491,8 +1537,8 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                     triangle(mesh.water, surface(points[0]), surface(points[1]),
                              surface(points[2]), -2);
                     for (size_t v = first; v < mesh.water.vertices.size(); ++v)
-                        mesh.water.vertices[v].tint = WaterSurface::depthTint(
-                            level - points[v - first].y);
+                        mesh.water.vertices[v].tint =
+                            sample.surfaceTint(level - points[v - first].y);
                 }
             };
             if (cliff) {

@@ -115,20 +115,22 @@ void SkyRenderer::draw(const Camera& camera, float aspect,
                        const StaticMesh& quad) const {
     ANYM_PROFILE_ZONE_NAMED("Render/Sky");
     const std::array cameraData{camera.yaw, camera.pitch, aspect,
-                                camera.underwater ? 1.f : 0.f};
+                                camera.waterline};
     const auto& map = camera.weatherMap;
     const bool wide = bgfx::isValid(map.clouds);
     const auto weather = wide ? map.clouds : map.texture;
     for (const auto view : {RenderViews::Sky, RenderViews::Clouds}) {
         const bool clouds = view == RenderViews::Clouds;
-        if (clouds && (camera.underwater || (!bgfx::isValid(weather) &&
-                                             camera.sky.weather[0] < .1f)))
+        if (clouds &&
+            (camera.waterline >= 4.f ||
+             (!bgfx::isValid(weather) && camera.sky.weather[0] < .1f)))
             break;
         // xy are the map-less fallback. Negative z selects the regional
-        // fixture texture. w separates the background and cloud passes.
+        // fixture texture. w is negative near distance for sky, positive for
+        // clouds.
         const std::array skyWeather{
             camera.sky.weather[0], camera.sky.weather[1],
-            wide ? map.cloudFraction : -1.f, clouds ? 1.f : 0.f};
+            wide ? map.cloudFraction : -1.f, clouds ? 1.f : -camera.nearPlane};
         bgfx::setUniform(cameraUniform, cameraData.data());
         bgfx::setUniform(sunUniform, camera.sky.sun.data());
         bgfx::setUniform(localSunUniform, camera.sky.localSun.data());

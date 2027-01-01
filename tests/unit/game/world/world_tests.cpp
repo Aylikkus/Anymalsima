@@ -150,16 +150,15 @@ TEST(sunlight_water) {
     f.load({0, 0, 0});
     f.load({0, 1, 0});
     for (int z = 0; z < 16; ++z)
-        for (int x = 0; x < 16; ++x) {
-            f.tile(x, 25, z).liquid = LiquidType::Water;
-            f.tile(x, 25, z).liquidLevel = 255;
-            f.tile(x, 24, z).liquid = LiquidType::Water;
-            f.tile(x, 24, z).liquidLevel = 255;
-        }
+        for (int x = 0; x < 16; ++x)
+            for (int y = 10; y <= 25; ++y) {
+                f.tile(x, y, z).liquid = LiquidType::Water;
+                f.tile(x, y, z).liquidLevel = 255;
+            }
     f.light();
-    f.expectSun(8, 25, 8, 15);
-    f.expectSun(8, 24, 8, 7);
-    f.expectSun(8, 23, 8, 0);
+    // Full exposure at the surface, continuous across the slab boundary.
+    for (int y = 25; y >= 10; --y) f.expectSun(8, y, 8, y - 10);
+    f.expectSun(8, 9, 8, 0);
 }
 
 TEST(sunlight_slab_seam) {

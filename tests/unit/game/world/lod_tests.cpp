@@ -977,6 +977,7 @@ TEST(lod_water_and_bounds) {
     for (const auto& v : mesh.water.vertices) {
         water = true;
         CHECK(v.layer == -2);
+        CHECK((v.tint & 0x00ff0000u) == 0);  // sea wave flag
         CHECK(v.y == SEA_LEVEL_Y + 1);
         CHECK(v.ny > 0);
     }
