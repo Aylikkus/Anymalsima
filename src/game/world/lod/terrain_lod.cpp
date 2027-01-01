@@ -978,9 +978,11 @@ ColumnBands sampleBands(int cx, int cz, SurfaceSampler& sampler) {
         for (int x = -1; x <= side; ++x) {
             const int tx = cx * side + x, tz = cz * side + z;
             const int ground = sampler.groundBed(tx, tz);
-            lowGround = std::min(lowGround, ground);
-            highGround = std::max(
-                highGround, int(std::ceil(sampler.exteriorHeight(tx, tz))) - 1);
+            // A shaft through Y=0 has no bed. Its neighbors still own
+            // exposed faces all the way down to the bottom slab.
+            const int top = int(std::ceil(sampler.exteriorHeight(tx, tz))) - 1;
+            lowGround = std::min(lowGround, top < 0 ? 0 : ground);
+            highGround = std::max(highGround, top);
             if (x < 0 || x >= side || z < 0 || z >= side) continue;
             const auto lava = sampler.moltenAt(tx, tz);
             if (lava.top) {
@@ -1329,10 +1331,12 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                 continue;
             }
             const float y = columnTop(column);
-            quad(mesh, {float(x), y, float(z)}, {float(x), y, z1}, {x1, y, z1},
-                 {x1, y, float(z)}, column.material, -1,
-                 column.glacier ? -1.f : 0.f,
-                 column.glacier ? 0u : 0xffffffffu);
+            // Empty columns have no tile to supply a horizontal face.
+            if (y > 0)
+                quad(mesh, {float(x), y, float(z)}, {float(x), y, z1},
+                     {x1, y, z1}, {x1, y, float(z)}, column.material, -1,
+                     column.glacier ? -1.f : 0.f,
+                     column.glacier ? 0u : 0xffffffffu);
             if (column.roofUnderY >= 0) {
                 CoverTexel cover;
                 const auto layer =

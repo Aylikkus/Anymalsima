@@ -531,6 +531,41 @@ TEST(lod_seasonal_ice_hides_water_and_retains_snow) {
     CHECK(sampler.exteriorHeight(x, z) < water.height());
 }
 
+TEST(lod_excavation_at_world_bottom) {
+    test::Assets assets;
+    auto world = worldForLod();
+    auto edit = std::make_shared<ColumnEdit>();
+    edit->groundY.fill(430);
+    edit->waterY.fill(-1);
+    edit->groundY[ColumnEdit::index(1, 2)] = -1;
+    auto edits = std::make_shared<EditMap>();
+    edits->emplace(editKey(0, 0), edit);
+    SurfaceSampler shaft(world, assets, nullptr, edits);
+    const auto bands = TerrainLod::sampleBands(0, 0, shaft);
+    EQUAL(bands.ground.minY, 0, "shaft walls reach the bottom slab");
+    edit = std::make_shared<ColumnEdit>(*edit);
+    edit->groundY[ColumnEdit::index(2, 2)] = 0;
+    edits = std::make_shared<EditMap>();
+    edits->emplace(editKey(0, 0), edit);
+    SurfaceSampler sampler(world, assets, nullptr, edits);
+    for (int x : {1, 2}) {
+        const auto column = sampler.column(x, 2);
+        EQUAL(column.surfaceY, x - 2, "edited ground at world bottom");
+        EQUAL(column.snowTop, 0.f, "no snow in the shaft");
+        EQUAL(sampler.surfaceMaterials(x, 2).first, column.material,
+              "smooth and stepped material agree");
+    }
+    const auto mesh = TerrainLod::build({0, 0, 1}, sampler, running);
+    CHECK(!mesh.indices.empty());
+    bool floor = false;
+    for (const auto& vertex : mesh.vertices) {
+        if (vertex.ny < .99f) continue;
+        CHECK(vertex.y > 0);
+        floor |= vertex.y == 1;
+    }
+    CHECK(floor);
+}
+
 TEST(lod_partial_water_uses_volume_to_head) {
     test::Assets assets;
     auto world = worldForLod();

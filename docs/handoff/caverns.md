@@ -21,6 +21,25 @@ view direction, time, quality and screenshots for each failure.
 on the current build. Fix reproducible existing defects in small changes and
 keep the failing viewpoints for comparison with generated caves.
 
+The baseline fixture lives in `tests/support/cavern_scene.hpp`; run the
+`cavern` (Torus) and `cavern_sphere` (Sphere) scenarios with the commands in
+[`tests/README.md`](../../tests/README.md). The route starts in the Y=0 cut, a
+stacked room and a lamp viewed across an X chunk boundary, sweeps every 16-tile
+height from 0 through 512, then inspects the surface lip, cliff and ocean.
+Each stop writes a `.ppm` frame and a `.csv` record with seed, topology,
+coordinates, aim, time, quality, detailed draw count, underwater state and
+magenta gap count. `SMOKE_FULL_SWEEP=1` adds the just-below/at/just-above
+boundary stops; `SMOKE_CAVERN_OCEAN=1` isolates the ocean comparison views.
+The first sweep fixed an excavated bottom column being mistaken for snow, LOD
+patches emitting a floor face and negative bounds at Y=0, and deep ocean
+triangles showing through the water surface at grazing angles. The headless
+regression for the bottom slab is `lod_excavation_at_world_bottom` in
+`tests/unit/game/world/lod_tests.cpp`. The final fixture sweeps passed with
+no magenta gaps: 212 Torus Low stops with the full below/at/above offsets and
+84 Sphere High stops at the main slab heights. The water tint saturates at six
+tiles of depth, so faint grazing-angle bed silhouettes can remain in very deep
+water; the step 2 underwater-visibility audit should revisit that encoding.
+
 ## 2. Lower the deepest ocean bed to Y=64
 
 - Change `HeightProfile::OceanFloorY` in `generation/height_profile.hpp` from

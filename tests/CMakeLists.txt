@@ -1119,6 +1119,7 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_sphere_feature_ice_matches_chunks
              surface_ice_sphere_features_match_generation
              surface_ice_sphere_cold_columns_without_region_flags
+             lod_excavation_at_world_bottom
              lod_partial_water_uses_volume_to_head
              lod_stepped_boundary_walls lod_water_and_bounds
              lod_selection_coverage_balance lod_selection_retains_detail_near_the_boundary

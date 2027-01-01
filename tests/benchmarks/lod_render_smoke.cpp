@@ -17,6 +17,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "cavern_scene.hpp"
 #include "diffuse_scene.hpp"
 #include "game.hpp"
 #include "gettext_wrapper.hpp"
@@ -337,6 +338,8 @@ int main(int argc, char** argv) {
     // glare), then the same lamps from 350 tiles away and high above (far
     // light on distant terrain and glare).
     const bool diffuse = scenario == "diffuse";
+    CavernScene cavernScene;
+    const bool cavern = scenario == "cavern" || scenario == "cavern_sphere";
     const bool cliff = scenario == "cliff";
     DiffuseScene diffuseScene;
     const bool lights = scenario == "lights";
@@ -349,13 +352,14 @@ int main(int argc, char** argv) {
     const bool natural = scenario == "natural";
     // Allow forest captures (including handover) to exercise sky shading
     // independently of the lamp and shadow phases of the lights scenario.
-    const bool forestLighting = meadow || cliff || savedScene || lights ||
-                                weather || std::getenv("SMOKE_FOREST");
+    const bool forestLighting = cavern || meadow || cliff || savedScene ||
+                                lights || weather ||
+                                std::getenv("SMOKE_FOREST");
     const bool occlusion = forestLighting && !std::getenv("SMOKE_NO_OCCLUSION");
     const bool handover = (molten && !moltenFar) || scenario == "handover" ||
                           walking || structure || seams || wrapScene ||
-                          lights || diffuse || cliff || riverScene || meadow ||
-                          savedScene || shapes || natural || weather;
+                          lights || diffuse || cliff || cavern || riverScene ||
+                          meadow || savedScene || shapes || natural || weather;
     const bool useVolumes = sunShadows || forestLighting || molten ||
                             riverScene || shapes || natural || weather ||
                             diffuse;
@@ -402,7 +406,7 @@ int main(int argc, char** argv) {
             world = std::move(*save_catalog::readWorldMap(slot));
         }
         const GeneratedHydrology::Reach* river = nullptr;
-        if (cliff) {
+        if (cliff || cavern) {
             world.generatorVersion = WorldMeta::TorusGeneratorVersion;
             for (auto& region : world.regions) {
                 region.land_height_m = SEA_LEVEL_Y + 32;
@@ -411,6 +415,7 @@ int main(int argc, char** argv) {
             }
             world.regions[49 * world.width + 49].addOperation(TerrainOp::Ridge);
         }
+        if (cavern) cavernScene.configure(world, scenario == "cavern_sphere");
         if (natural) world.generatorVersion = WorldMeta::GeneratorVersion;
         if (riverScene) {
             world.hydrology = GeneratedHydrology::build(world);
@@ -939,7 +944,7 @@ int main(int argc, char** argv) {
         }
         // Look west at an open lip with grass on the lower ground.
         TilePos lip{};
-        if (cliff) {
+        if (cliff || cavern) {
             for (int z = 48 * 128; z < 51 * 128; z += 4)
                 for (int x = 51 * 128 - 1; x >= 48 * 128; --x) {
                     if (!surface.hasCliffRoof(x, z)) continue;
@@ -958,6 +963,13 @@ int main(int argc, char** argv) {
                       -bx::kPiHalf,
                       -.27f,
                       0};
+        }
+        if (cavern) {
+            cavernScene.build(output, surface, lip);
+            if (!cavernScene.log) return 1;
+            skyState = skyAtTime(cavernScene.time, world.genSettings.seed,
+                                 world.shape);
+            lightRenderer.setSky(skyState);
         }
         // SMOKE_CAMERA="x z yaw pitch distance above": look at (x, z) from
         // `above` tiles over its surface (close-ups of plants and cover).
@@ -1065,8 +1077,9 @@ int main(int argc, char** argv) {
             // structure voxels at distance.
             TerrainLodManager lod(
                 world, assets, pool, terrainSettings,
-                meadow || structure || std::getenv("SMOKE_FOREST") ? &edits
-                                                                   : nullptr);
+                cavern || meadow || structure || std::getenv("SMOKE_FOREST")
+                    ? &edits
+                    : nullptr);
             trees.setVoxelLandmarks(lod.drawsStructureVoxels());
             // As the handover pass below draws chunks.
             const auto chunkDrawn = [&](const ChunkCoord& c) {
@@ -1175,6 +1188,14 @@ int main(int argc, char** argv) {
                        sunUpdateMs = 0, blockUpdateMs = 0, uploadMs = 0,
                        volumesMs = 0;
                 auto mark = SmokeClock::now();
+                const bool moving = cavern && cavernScene.move(camera, phase);
+                if (cavern) {
+                    camera.viewDistance = terrainSettings.viewDistance;
+                    camera.sky = skyState;
+                    cavernScene.localSun(world, camera);
+                    skyState = camera.sky;
+                    lightRenderer.setSky(skyState);
+                }
                 if (streamGrass && phase == 1 && walkFrames < 320) {
                     ++walkFrames;
                     camera.position.z =
@@ -1254,7 +1275,8 @@ int main(int argc, char** argv) {
                     const int reach = terrainSettings.chunkRadius;
                     for (int z = cz - reach; z <= cz + reach; ++z)
                         for (int x = cx - reach; x <= cx + reach; ++x)
-                            for (int y = cy - reach; y <= cy + reach; ++y) {
+                            for (int y = std::max(0, cy - reach);
+                                 y <= std::min(Y_CHUNKS - 1, cy + reach); ++y) {
                                 if (world.isSphere()) {
                                     const ChunkImage image =
                                         world.topology().canonicalChunk(x, 0,
@@ -1271,6 +1293,7 @@ int main(int argc, char** argv) {
                             }
                     const auto requestEnd = SmokeClock::now();
                     chunks.update();
+                    if (cavern) cavernScene.place(chunks, editor, registry);
                     if (comparison && !weatherPlaced &&
                         comparison->ready(chunks)) {
                         weatherPlaced = true;
@@ -1444,8 +1467,8 @@ int main(int argc, char** argv) {
                 // Freeze scenery animation for those comparisons, and for
                 // A/B captures (SMOKE_FREEZE_ANIM=1).
                 const bool compareLamp = lights && phase >= 4;
-                const bool freezeAnimation =
-                    compareLamp || sunPair || std::getenv("SMOKE_FREEZE_ANIM");
+                const bool freezeAnimation = cavern || compareLamp || sunPair ||
+                                             std::getenv("SMOKE_FREEZE_ANIM");
                 if (motionPair)
                     water.setVec4({settled >= 9 ? .4f : 0.f, lod.eyeWaterline(),
                                    0, world.isSphere() ? 1.f : 0.f});
@@ -1542,7 +1565,8 @@ int main(int argc, char** argv) {
                 // Lights scenario, last view: high above distant terrain.
                 const bool farLights = lights && phase == 2;
                 if (handover) {
-                    blockEye.setVec4(surfaceEye(camera.eyeD(), 4096));
+                    blockEye.setVec4(
+                        surfaceEye(camera.eyeD(), camera.viewDistance));
                     imageFrames.beginFrame();
                     surfaceSuns.beginFrame();
                     const auto drawDetailed = [&](const ChunkCoord& coord,
@@ -1654,7 +1678,8 @@ int main(int argc, char** argv) {
                     const auto forward = camera.direction();
                     bx::mtxLookAt(worldView, {0, 0, 0},
                                   {forward.x, forward.y, forward.z}, {0, 1, 0});
-                    bx::mtxProj(worldProj, 60.f, 1280.f / 720, 1.f, 4608.f,
+                    bx::mtxProj(worldProj, 60.f, 1280.f / 720, camera.nearPlane,
+                                camera.viewDistance + 512.f,
                                 bgfx::getCaps()->homogeneousDepth);
                     bx::mtxMul(viewProj, worldView, worldProj);
                     if (meadow && std::getenv("SMOKE_PROBE")) {
@@ -1703,7 +1728,8 @@ int main(int argc, char** argv) {
                 bx::mtxLookAt(view, {0, 0, 0},
                               {direction.x, direction.y, direction.z},
                               {0, 1, 0});
-                bx::mtxProj(projection, 60.f, 1280.f / 720, 1.f, 4608.f,
+                bx::mtxProj(projection, 60.f, 1280.f / 720, camera.nearPlane,
+                            camera.viewDistance + 512.f,
                             bgfx::getCaps()->homogeneousDepth);
                 // Clear depth even if the flight camera sees only sky.
                 bgfx::touch(RenderViews::World);
@@ -1765,13 +1791,21 @@ int main(int argc, char** argv) {
                     skyState = skyCamera.sky;
                     camera.weatherMap = skyCamera.weatherMap;
                     if (!dryComparison)
-                        lightRenderer.setRain(distantWeather->surfaceMap(camera));
+                        lightRenderer.setRain(
+                            distantWeather->surfaceMap(camera));
                     distantMs = since(start);
                 }
                 // NO_GLARE=1 renders without glare, for image diffs.
                 if ((lights || sunShadows) && !std::getenv("NO_GLARE"))
                     lightRenderer.drawGlare(target, camera, {1280, 720});
-                if (!magenta) {
+                const bool enclosed =
+                    cavern && camera.position.y < cavernScene.top - 16 &&
+                    camera.position.x > CavernScene::Center - 10 &&
+                    std::abs(camera.pitch) < .5f;
+                if (cavern)
+                    bgfx::setViewClear(2, BGFX_CLEAR_COLOR,
+                                       enclosed ? 0xff00ffff : 0xaec4d6ff);
+                if (!magenta && !enclosed) {
                     Camera skyCamera = camera;
                     skyCamera.sky = skyState;
                     skyCamera.waterline = lod.eyeWaterline();
@@ -1861,11 +1895,14 @@ int main(int argc, char** argv) {
                 }
                 // Keep frames bounded, while allowing background generators to
                 // progress without busy spinning the headless renderer.
-                if ((!weather ||
+                if (!moving &&
+                    (!weather ||
                      (weatherPlaced && !locations.hasPendingLoads() &&
                       !chunks.meshInFlight() && !chunks.hasStructureWork() &&
                       pool.get_tasks_total() == 0)) &&
                     !riverFlight && lod.backlog() == 0 && lod.jobCount() == 0 &&
+                    (!cavern || (cavernScene.ready && !chunks.meshInFlight() &&
+                                 skyMap.isIdle() && volumes.diffuseIdle())) &&
                     (!cliff || (skyMap.skyDiffuse() && volumes.diffuseIdle() &&
                                 !chunks.meshInFlight() && skyMap.isIdle())) &&
                     (!diffuse || (diffuseScene.placed == phase / 3 &&
@@ -1876,7 +1913,7 @@ int main(int argc, char** argv) {
                       lightRenderer.shadows().slot(beaconId) >= 0)) &&
                     (!handover || (sunlight.isIdle() && blockLight.isIdle() &&
                                    !chunks.hasGenerationWork() &&
-                                   (detailed > 0 || farLights))))
+                                   (detailed > 0 || farLights || cavern))))
                     ++settled;
                 else
                     settled = 0;
@@ -1948,8 +1985,8 @@ int main(int argc, char** argv) {
                         output +
                             (meadow || travel || structure || seams ||
                                      wrapScene || lights || diffuse || cliff ||
-                                     molten || riverScene || shapeLighting ||
-                                     weather || weatherDistance
+                                     cavern || molten || riverScene ||
+                                     shapeLighting || weather || weatherDistance
                                  ? "_" + std::to_string(phase)
                                  : "") +
                             (beforeMotion ? "_before"
@@ -1957,6 +1994,27 @@ int main(int argc, char** argv) {
                                           : "") +
                             ".ppm",
                         std::ios::binary);
+                    if (cavern) {
+                        size_t gaps = 0;
+                        if (enclosed)
+                            for (size_t i = 0; i < pixels.size(); i += 4)
+                                gaps += pixels[i] == 255 &&
+                                        pixels[i + 1] == 0 &&
+                                        pixels[i + 2] == 255;
+                        auto pos = camera.position;
+                        cavernScene.log
+                            << phase << ',' << frame << ','
+                            << cavernScene.route.at(phase).name << ','
+                            << world.genSettings.seed << ','
+                            << (world.isSphere() ? "sphere" : "torus") << ','
+                            << terrainQuality << ',' << lightQuality << ","
+                            << cavernScene.time << "," << std::setprecision(12)
+                            << pos.x << ',' << pos.y << ',' << pos.z << ','
+                            << camera.yaw << ',' << camera.pitch << ','
+                            << detailed << ',' << lod.eyeUnderwater() << ','
+                            << gaps << std::endl;
+                        if (gaps || (enclosed && !detailed)) result = 1;
+                    }
                     if (seams && phase >= 1) {
                         size_t gaps = 0;
                         for (int y = 144; y < 576; ++y)
@@ -2169,7 +2227,7 @@ int main(int argc, char** argv) {
                     if (draws == 0 ||
                         (!savedScene &&
                          ((!transition && lod.backlog() != 0) ||
-                          (handover && detailed == 0 && !farLights &&
+                          (handover && detailed == 0 && !farLights && !cavern &&
                            !transition) ||
                           // Structure proxies have their own 1/8 cap.
                           maxResident > terrainSettings.gpuBudget * 9 / 8 ||
@@ -2789,6 +2847,11 @@ int main(int argc, char** argv) {
                     camera.pitch = .1f;
                     camera.distance = .5f;
                 }
+                if (cavern && settled >= 10) {
+                    if (phase + 1 == int(cavernScene.route.size())) break;
+                    ++phase;
+                    settled = 0;
+                }
                 if (settled >= 10 && cliff) {
                     if (phase == 2) break;
                     ++phase;
@@ -3312,6 +3375,9 @@ int main(int argc, char** argv) {
                 result = 1;
             if (riverScene &&
                 (phase < 6 || settled < 10 || !capturedTransition))
+                result = 1;
+            if (cavern && (phase + 1 != int(cavernScene.route.size()) ||
+                           settled < 10 || !cavernScene.log))
                 result = 1;
             if (cliff && (phase < 2 || settled < 10)) result = 1;
             if (diffuse && (phase < DiffuseScene::LastPhase || settled < 10))

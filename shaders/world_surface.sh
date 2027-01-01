@@ -180,6 +180,13 @@ vec3 surfaceWaterColor(vec3 position, vec3 relative, vec3 normal,
     float foam = smoothstep(0.0, 1.0, impact) * 0.60
                * (0.28 + 0.64 * surfaceBand(wave + impact * 0.15, 0.54));
     opacity = clamp(opacity + cascade * 0.32 + foam * detail, 0.02, 0.96);
+    // The top stores the first six tiles of depth. At grazing angles
+    // even this lower bound can put the bed beyond the 48-tile extinction
+    // distance. Keep deep coast triangles from showing through open sea.
+    if (sea > 0.5 && !underside) {
+        float path = 6.0 * sheet.a / max(0.001, abs(view.y));
+        opacity = mix(opacity, 1.0, smoothstep(16.0, 48.0, path));
+    }
     return mix(color, vec3(0.69, 0.88, 0.87), foam * detail);
 }
 

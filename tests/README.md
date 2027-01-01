@@ -158,6 +158,23 @@ cmake --build build --target lod_render_smoke
 build/tests/lod_render_smoke /tmp/capture 900 lights
 ```
 
+Cavern rendering baseline (`docs/handoff/caverns.md`, step 1): an excavated
+shaft and room exercises the bottom slab, stacked room, a lamp lit across an
+X chunk boundary, the surface lip, cliff undersides and the ocean. The route
+writes `.ppm` frames and a `.csv` with seed, topology, stop name, coordinates,
+view direction, time, terrain/light quality, detailed chunk count, underwater
+state and magenta gap count. `SMOKE_FULL_SWEEP=1` pauses just below, at and
+above every 16-tile boundary from Y=0 through Y=512; leave it unset for the
+coarser single-height sweep. `SMOKE_CAVERN_OCEAN=1` runs only the eight ocean
+viewpoints for a quick before/after water check.
+
+```bash
+SMOKE_FULL_SWEEP=1 build/tests/lod_render_smoke /tmp/cavern-torus 40000 cavern
+SMOKE_TERRAIN=2 SMOKE_QUALITY=2 \
+  build/tests/lod_render_smoke /tmp/cavern-sphere 80000 cavern_sphere
+SMOKE_CAVERN_OCEAN=1 build/tests/lod_render_smoke /tmp/cavern-ocean 2500 cavern
+```
+
 For directional shadows, set `SMOKE_SUN` to a local fraction of a day
 on the torus. Compare the same camera at 0.37 and 0.63. The crown and
 trunk shadows should switch sides. The structure scene builds a pillar

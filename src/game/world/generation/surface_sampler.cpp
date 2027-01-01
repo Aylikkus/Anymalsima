@@ -680,7 +680,9 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
     }
     const float top = packTop(x, z);
     if (top > result.surfaceY + 1) result.snowTop = top;
-    if (top > result.surfaceY + .005f) {
+    // A fully excavated column has surfaceY == -1. Zero pack height
+    // still means no snow, even when it exceeds that sentinel.
+    if (top > 0 && top > result.surfaceY + .005f) {
         // Snow on a glacier caps its crest. Keep the exposed ice on walls.
         result.material = frozenMaterial(x, z, top);
         if (result.roofUnderY < 0 && !result.glacier)
@@ -702,7 +704,7 @@ uint16_t SurfaceSampler::frozenMaterial(int x, int z, float top) {
 std::pair<uint16_t, uint16_t> SurfaceSampler::surfaceMaterials(int x, int z) {
     // Skip substrate sampling under snow except near glacier walls.
     const float top = packTop(x, z);
-    if (top > height(x, z) + .005f) {
+    if (top > 0 && top > height(x, z) + .005f) {
         if (samplerFor(x, z).glacierAt(x, z)) {
             const auto surface = column(x, z);
             return {surface.material, surface.rockMaterial};
