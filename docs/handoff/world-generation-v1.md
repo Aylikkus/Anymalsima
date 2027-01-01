@@ -37,16 +37,38 @@ Read the existing [water](water.md), [flora](flora.md), [tree lifecycle](tree-li
 3. Place one named thermal vent block at the pool bed. Use the fixed-emission schema in `assets/data/blocks/weather.json` and the ordinary block tracker, including registration on streamed generation/load and removal on edit/unload. This gives a heat source an owner and bounds the number of emitters per landmark.
 4. **Check:** sample summit, rim, pool, flank and exterior along a transect. Check a warm near-vent reading against an otherwise identical control and a distant reading. Stream the vent twice and verify one source, then remove it and verify its contribution disappears. Breach, save and reload the pool. Inspect the horizon and summit at the detail/LOD transition.
 
-## 3. Make soil quality a property of the column
+## 3. Soil quality per block
 
-Implement a pure baseline query of world seed, generation version and canonical tile X/Z, available even when the column is unloaded or contains rock or air. Return integer percent 0–100. Use one spatially correlated field with a quality-specific salt independent of soil type, selected cover, Y and current block. Keep existing soil definitions' fertility and retention for species compatibility. A different soil can suit a different plant at the same quality.
+Point at soil and open **F3 → Inspect** to check its quality, origin and
+growth multiplier. Stacked beds can be cultivated independently. Improving
+one tile leaves every other tile in the column alone.
 
-- Give the extremes equal probability by construction. For example, blend two periodic value-noise scales with weights summing to one, then use mirror-image tail cutoffs around 0.5 and round symmetrically to percent. Select cutoffs against a multi-seed histogram so both tails occur but most land lies between them. Test paired inputs on opposite sides of the midpoint, including rounding ties, and report observed endpoint counts. Equal rarity describes the distribution across worlds.
-- Convert quality to a **potential** cover density on eligible topsoil. One starting curve is nearest integer to `15 × min(q, 50) / 50`. Hence 0 is bare, 25 is about half covered, and every value from 50 through 100 has the same full-cover potential. Replace the old independent patch lottery for grass. Keep slope, inundation, climate, shade/regrowth rules and Ice Grave suppression effective. A dry flat grassland fixture should reveal the quality pattern below 50. Handle existing cover noise parameters explicitly in the modding guide with the legacy generator gate.
-- Feed this same target to generated tiles, far cover texels and `FloraSimulation` cover recovery after edits. During recovery evaluate the **current** supporting soil and exposure, including a replacement at another Y in the column. Sample quality even where the original generated column had no topsoil. Above 50, hold grass density, tint and mature species placement constant with other inputs fixed. Quality only affects elapsed growth in that range.
-- Expose one growth-rate query for future crops and today's soil-rooted foliage and trees. Suggested first curve: normal speed through 50, then linear to 1.5× at 100. Apply it once to progress toward maturity and regrowth. Use the same progress for flora stage/harvest calculations and tree wood/crown growth, including offscreen catch-up. Audit `flora_growth::at`, seed-cycle dates, `TreeInstance::growthAge`, cut ages and chunk day stamps. Preserve chronological lifespans, weather/season dates, immortal trees and the meaning of saved cut records. Cover at maturity should look identical at 50 and 100.
-- Put effective quality behind a single lookup with room for a sparse, world-owned override keyed by wrapped X/Z. Baseline-only columns need zero save bytes. A future fertilizer action can settle growth to its action date at the old rate, then set a bounded override and invalidate the affected growth/cover caches. Block placement, digging and chunk unload never write or clear quality. Implement the baseline and lookup now. Add override persistence and dated rate changes with the first actual modifier, unless exposing a working setter in this slice, in which case round-trip it now.
-- **Check:** fixed columns at 0, 25, 49, 50, 75 and 100, with the same eligible soil, species and light. Verify 50/75/100 mature cover and appearance match, while maturity/regrowth times are ordered. Compare continuous and unload/catch-up growth. Dig, replace with another soil, save, reload, and sample at two heights and across a wrap. Check legacy growth and cut replay.
+- The original generated surface keeps the regional field and vegetation
+  rules described below. Excavation never moves this reference height.
+  At depths 1–4 the regional contribution falls to 72%, 49%, 30% and 14%.
+  The remainder comes from a local deposit field. From depth 5 onward only
+  the deposit matters. It ranges from 5 to 70, biased toward poor soil.
+- The deposit field interpolates between independent horizontal noise
+  slices spaced four tiles apart. Each slice uses the world's wrapping or
+  sphere projection. The natural floor under a cliff roof has its own
+  surface height and noise seed. Future layers can supply another height
+  and horizon ID.
+- Placement assigns `round(50 × material fertility)` even when the new
+  material matches the one originally generated there. Changing shape
+  preserves the rating. Removal clears it. Topsoil variants use their own
+  fertility when defined. Material compatibility rules remain separate.
+- `ChunkManager::soilQualityAt(TilePos)` returns an optional percentage
+  for loaded soil. `setSoilQuality` accepts 0–100, refreshes vegetation
+  and rejects missing or non-soil tiles. Growth is normal through 50 and
+  rises to 1.5× at 100. Cover potential is `round(15 × min(q, 50) / 50)`
+  before slope and habitat adjustments.
+- The optional `SOIL` v1 section of `terrain_edits.dat` stores only
+  assigned values. It groups canonical positions by chunk column and
+  includes the full tile Y in each cell index. Zero is a valid override.
+  Tree and distant terrain jobs read immutable snapshots.
+- A future timed fertilizer action will need to settle elapsed growth at
+  the previous rate before changing it. The current setter updates the
+  rating used by the existing age calculations. It keeps no rate history.
 
 ## 4. Make aquatic placement work, then populate coral reefs
 
@@ -187,7 +209,7 @@ mangrove.
   (`43 m`, `109 m`, weights 0.62/0.38) around 0.5 and mirrors the distance to
   the midpoint. The outer 0.30 tail rounds to 0 or 100; the rest map to
   1–99, so endpoints are equal by construction and about 95% of columns sit
-  between them. `World::soilQualityAt` is the one lookup; it wraps both axes,
+  between them. `World::soilQualityAt` samples surface potential on both axes,
   works for rock/air/unloaded columns and returns the neutral 50 before 33.
 - Eligible topsoil cover density is now `round(15 * min(q, 50) / 50)`,
   reduced by the existing slope curve. 0 is bare, 25 is about half cover and
@@ -814,7 +836,7 @@ cover, plant/tree candidates, growth and surface.
   candidate site" rule for generated trees, ground cover, flora, germination,
   background regrowth and effective soil quality.
 - `World::vegetationAt` and `TerrainNeighborhood::vegetationAt` are the
-  shared lookups. The effective column quality is the baseline field with:
+  shared lookups. The generated surface uses the baseline field with these adjustments.
   dense forest raising it toward 100 (75 minimum); clearing capping it at 50;
   a dead core collapsing almost every column to 0 with sparse high-frequency
   survivors and a perimeter fade. Burned areas keep their natural quality:

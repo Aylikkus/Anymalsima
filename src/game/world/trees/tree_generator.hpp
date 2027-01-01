@@ -106,7 +106,7 @@ struct TreeInstance {
     float rootReach = 0;
     TreeTileBox bounds;     // wood and foliage
     double discRadius = 0;  // trunk with root flare, on the ground
-    // Soil quality of the anchor column (0-100). 50 is the neutral legacy
+    // Soil quality of the anchor block (0-100). 50 is the neutral legacy
     // rate. Saved trees are regenerated from their record, so this is a
     // derived value, not persisted.
     uint8_t soilQuality = 50;
@@ -162,6 +162,7 @@ std::optional<int> treeLandmarkBase(const TreeSpeciesRule& rule,
                                     const TerrainNeighborhood& terrain,
                                     const TerrainSampler& sampler);
 
+struct EditMap;
 struct RegionTreesInput {
     const TreeSpeciesTable* table = nullptr;
     // Captured around `region` (TerrainNeighborhood::capture).
@@ -178,6 +179,7 @@ struct RegionTreesInput {
     // out. Positions, species and ages equal the full
     // generation's.
     bool lightweight = false;
+    const EditMap* edits = nullptr;
 };
 
 // A distant tree drawn as a billboard (TreeRenderer): where it stands and

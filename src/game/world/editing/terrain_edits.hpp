@@ -85,10 +85,20 @@ inline TilePos position(uint64_t key, uint32_t cell) {
             int(uint32_t(key)) * 16 + int(cell / 16 % 16)};
 }
 }  // namespace grass
+// Same canonical chunk-column and full-height cell keys as grass events.
+using SoilCells = std::map<uint32_t, uint8_t>;
 struct EditMap
     : std::unordered_map<uint64_t, std::shared_ptr<const ColumnEdit>> {
     using unordered_map::unordered_map;
     std::map<uint64_t, std::shared_ptr<const grass::Column>> fields;
+    std::map<uint64_t, std::shared_ptr<const SoilCells>> soils;
+    std::optional<int> soilAt(TilePos p) const {
+        auto col = soils.find(grass::column(p));
+        if (col == soils.end()) return {};
+        auto it = col->second->find(grass::index(p));
+        if (it == col->second->end()) return {};
+        return it->second;
+    }
     double grassDay = 0;
     const grass::Event* grassAt(TilePos p) const {
         auto col = fields.find(grass::column(p));
@@ -117,6 +127,7 @@ class TerrainEdits {
     // Coalesce many column updates into one copy-on-write snapshot and one
     // emission per key at endBatch(). Used when a large fall dirties many
     // columns in one update.
+    void setSoil(TilePos pos, std::optional<int> quality);
     void setGrass(TilePos pos, std::optional<grass::Event> event);
     void growGrass(double day,
                    const std::function<bool(TilePos, const grass::Event&,

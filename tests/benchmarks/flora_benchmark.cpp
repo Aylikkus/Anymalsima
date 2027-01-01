@@ -67,6 +67,7 @@ int main(int argc, char** argv) {
     ChunkMesher mesher{assets};
     ChunkManager chunks{generator, pool, &mesher, world, &assets};
     TerrainEdits skyEdits;
+    chunks.setTerrainEdits(skyEdits);
 
     const auto registerColumn = [&](unsigned cx, unsigned cz) {
         const auto& region = world.regions[(cz / 8) * world.width + cx / 8];
@@ -87,9 +88,15 @@ int main(int argc, char** argv) {
                  std::chrono::steady_clock::now() < deadline);
     };
 
+    const auto generationStart = std::chrono::steady_clock::now();
     for (int cz = 0; cz < side; ++cz)
         for (int cx = 0; cx < side; ++cx) registerColumn(cx, cz);
     pump();
+    std::printf("generation_ms=%.2f natural_soil_columns_saved=%zu\n",
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - generationStart)
+                    .count(),
+                skyEdits.snapshot()->soils.size());
 
     SkyHeightMap skyMap(chunks, skyEdits, assets.getStorage<Block>(), pool);
     for (int cz = 0; cz < side; ++cz)
@@ -126,8 +133,9 @@ int main(int argc, char** argv) {
                     if (!tile.coverDensity()) continue;
                     TilePos p{int(c.x) * 16 + x, int(c.y) * 16 + y,
                               int(c.z) * 16 + z};
-                    auto patch = grass::at(chunks.floraSpecies(), world, p.x,
-                                           p.y, p.z, tile);
+                    auto patch =
+                        grass::at(chunks.floraSpecies(), world, p.x, p.y, p.z,
+                                  tile, nullptr, 0, chunks.supportQuality(p));
                     if (!patch.rule) continue;
                     ++patches;
                     skyEdits.setGrass(
@@ -172,5 +180,28 @@ int main(int argc, char** argv) {
     std::printf("flora_update_us_per_layer=%.1f\n",
                 sum * 1000.0 / double(samples.size()) /
                     double(std::max<size_t>(1, roots)));
+    // Measure explicit ratings separately so the base timings still refer
+    // to untouched soil. Rate one exposed layer across the loaded area.
+    const auto before =
+        terrain_edits_codec::encode(*skyEdits.snapshot()).size();
+    const auto editStart = std::chrono::steady_clock::now();
+    size_t rated = 0;
+    for (int cz = 0; cz < side; ++cz)
+        for (int cx = 0; cx < side; ++cx) {
+            const auto columns = chunks.generatedColumns(cx, cz);
+            if (!columns) continue;
+            for (int i = 0; i < 256; ++i) {
+                const TilePos p{cx * 16 + i % 16, columns->columns[i].surface_y,
+                                cz * 16 + i / 16};
+                rated += chunks.setSoilQuality(p, 75);
+            }
+        }
+    const auto after = terrain_edits_codec::encode(*skyEdits.snapshot()).size();
+    std::printf(
+        "rated_blocks=%zu added_save_bytes=%zu rate_and_encode_ms=%.2f\n",
+        rated, after - before,
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - editStart)
+            .count());
     return 0;
 }

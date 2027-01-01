@@ -139,9 +139,8 @@ class ChunkManager {
     void commitWaterEdits();
     void advanceLava(uint64_t targetStep, WorldEditor& editor);
     Signal<std::span<const TilePos>> lavaInundated;
-    void setWaterTerrainEdits(const TerrainEdits* edits) {
-        waterTerrainEdits = edits;
-    }
+    // Bind the world save before any streaming jobs are requested.
+    void setTerrainEdits(TerrainEdits& edits) { terrainEdits = &edits; }
     // Allows cheap steps to keep up with the x1000 gameplay cap. The time
     // budget takes precedence when steps are expensive.
     static constexpr size_t MaxWaterStepsPerUpdate = 256;
@@ -281,14 +280,15 @@ class ChunkManager {
     // Generated + reservoir water of a registered column, without reading the
     // live cell. Used by habitat checks that then look at the tiles.
     std::optional<std::pair<int, WaterSurface>> waterSurfaceAt(int x, int z);
-    // Effective soil quality (0-100) and growth multiplier at a canonical or
-    // wrapped tile. Available even without a ready chunk.
-    int soilQualityAt(int64_t x, int64_t z) const {
-        return terrainWorld.soilQualityAt(x, z);
+    // Main-thread queries. Missing means unloaded or non-soil.
+    std::optional<int> soilQualityAt(TilePos p) const;
+    // Known plant supports and unloaded generated surface billboards.
+    int supportQuality(TilePos p) const;
+    double growthRateAt(TilePos p) const {
+        return soil_quality::growthRate(supportQuality(p));
     }
-    double growthRateAt(int64_t x, int64_t z) const {
-        return soil_quality::growthRate(soilQualityAt(x, z));
-    }
+    bool setSoilQuality(TilePos p, int quality);
+    Signal<const ChunkCoord&> soilChanged;
     bool usesSoilQuality() const;
     // Cover species the current supporting soil would use in its column,
     // resolved from the same cover rules as generation.
@@ -785,7 +785,12 @@ class ChunkManager {
     std::set<TilePos, TilePosLess> waterEdits;
     std::set<TilePos, TilePosLess> waterTopologyEdits;
     std::set<TilePos, TilePosLess> waterDirectEdits;
-    const TerrainEdits* waterTerrainEdits = nullptr;
+    std::unique_ptr<TerrainEdits> localEdits;
+    TerrainEdits* terrainEdits = nullptr;
+    uint64_t soilRevision = 0;
+    friend class WorldEditor;
+    void soilBlockChanged(TilePos p, uint8_t block);
+    void refreshSoil(TilePos p, int quality);
     std::optional<TilePos> waterEditCursor;
     std::optional<TilePos> channelCursor;
     std::unordered_map<TilePos, uint64_t> lastChannelSurvey;
@@ -913,6 +918,7 @@ class ChunkManager {
     struct TreeJob {
         Vec2u region;
         std::future<TreeSet> future;
+        uint64_t soilRevision;
         TreeOverridesPtr overrides;  // the overrides it was built with
     };
     std::vector<TreeJob> treeJobs;
@@ -928,6 +934,7 @@ class ChunkManager {
     struct BillboardJob {
         Vec2u region;
         std::future<RegionBillboards> future;
+        uint64_t soilRevision;
         TreeOverridesPtr overrides;  // removed trees it left out
     };
     std::vector<BillboardJob> billboardJobs;

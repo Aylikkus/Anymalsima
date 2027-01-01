@@ -464,6 +464,8 @@ ChunkManager::ChunkManager(
       layersGenerator(world.genSettings, assets, world.featureContext.get()),
       soilAssets(assets),
       soilSeed(world.genSettings.feature_seed) {
+    localEdits = std::make_unique<TerrainEdits>();
+    terrainEdits = localEdits.get();
     if (world.reservoirs) {
         world.reservoirs->setTopology(world.topology());
         reservoirConnection = world.reservoirs->changed.connect(
@@ -787,7 +789,8 @@ ChunkManager::snapshotColumnSources(unsigned cx, unsigned cz) {
                 inputs.push_back({q, {}, landmarksNear(q)});
         }
     return [world = &terrainWorld, assets = soilAssets, table = treeTable,
-            seed = treeSeed, overrides = overrides, inputs = std::move(inputs),
+            seed = treeSeed, edits = terrainEdits->snapshot(),
+            overrides = overrides, inputs = std::move(inputs),
             kinds = structureKinds, day = floraDay, region, cx, cz,
             water =
                 reservoirs() ? reservoirs()->snapshot() : nullptr]() mutable {
@@ -798,9 +801,14 @@ ChunkManager::snapshotColumnSources(unsigned cx, unsigned cz) {
             if (!input.set) {
                 const auto halo =
                     TerrainNeighborhood::capture(*world, input.region, *assets);
-                const RegionTreesInput treeInput{
-                    table.get(),      &halo,          input.region, seed,
-                    &input.landmarks, overrides.get()};
+                const RegionTreesInput treeInput{table.get(),
+                                                 &halo,
+                                                 input.region,
+                                                 seed,
+                                                 &input.landmarks,
+                                                 overrides.get(),
+                                                 false,
+                                                 edits.get()};
                 input.set = std::make_shared<const TreeSet>(
                     generateRegionTrees(treeInput));
             }
@@ -973,6 +981,103 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::waterSurfaceAt(
     return std::pair{bed, surface};
 }
 
+std::optional<int> ChunkManager::soilQualityAt(TilePos p) const {
+    p = topology().canonicalTile(p.x, p.z, p.y).canonical;
+    if (p.x < 0 || p.y < 0 || p.z < 0) return {};
+    const auto it = chunks.find({unsigned(p.x / Chunk::SIZE_X),
+                                 unsigned(p.y / Chunk::SIZE_Y),
+                                 unsigned(p.z / Chunk::SIZE_Z)});
+    if (it == chunks.end() || it->second.state != ChunkState::Ready) return {};
+    const auto& tile =
+        it->second.data->tiles[p.z % Chunk::SIZE_Z][p.y % Chunk::SIZE_Y]
+                              [p.x % Chunk::SIZE_X];
+    if (!floraTable->soilOfBlock(tile.block_id).first) return {};
+    return supportQuality(p);
+}
+
+int ChunkManager::supportQuality(TilePos p) const {
+    p = topology().canonicalTile(p.x, p.z, p.y).canonical;
+    if (auto q = terrainEdits->snapshot()->soilAt(p)) return *q;
+    const auto* column = waterColumnAt(p);
+    if (!column) return terrainWorld.soilQualityAt(p.x, p.z);
+    const bool floor = column->overhang() && p.y < column->roofUnderY;
+    return terrainWorld.naturalSoilQuality(
+        p, floor ? column->waterBedY() : column->surface_y, floor ? 1 : 0);
+}
+
+bool ChunkManager::setSoilQuality(TilePos p, int quality) {
+    if (quality < 0 || quality > 100 || !soilQualityAt(p)) return false;
+    p = topology().canonicalTile(p.x, p.z, p.y).canonical;
+    if (terrainEdits->snapshot()->soilAt(p) == quality) return true;
+    // A lower rating caps established cover immediately. A higher rating
+    // schedules ordinary regrowth with the usual light and habitat checks.
+    const ChunkCoord coord{unsigned(p.x / Chunk::SIZE_X),
+                           unsigned(p.y / Chunk::SIZE_Y),
+                           unsigned(p.z / Chunk::SIZE_Z)};
+    const auto limit = soil_quality::coverDensity(quality);
+    bool changed = false;
+    withChunkLocked(coord, [&](Chunk& chunk) {
+        auto& tile = chunk.tiles[p.z % Chunk::SIZE_Z][p.y % Chunk::SIZE_Y]
+                                [p.x % Chunk::SIZE_X];
+        if (tile.coverDensity() <= limit) return;
+        if (limit)
+            tile.setCover(tile.cover, uint8_t(limit));
+        else
+            tile.clearCover();
+        changed = true;
+    });
+    if (changed) markModified(coord);
+    const auto snapshot = terrainEdits->snapshot();
+    if (auto* event = snapshot->grassAt(p);
+        event && event->state != grass::State::Cleared &&
+        event->density > limit) {
+        if (!limit)
+            terrainEdits->setGrass(p, std::nullopt);
+        else {
+            auto capped = *event;
+            capped.density = uint8_t(limit);
+            terrainEdits->setGrass(p, capped);
+        }
+    }
+    terrainEdits->setSoil(p, quality);
+    refreshSoil(p, quality);
+    return true;
+}
+
+void ChunkManager::soilBlockChanged(TilePos p, uint8_t block) {
+    const auto [id, top] = floraTable->soilOfBlock(block);
+    std::optional<int> quality;
+    if (id) {
+        const auto& soil = floraTable->soils()[id - 1];
+        quality =
+            soil_quality::placed((top ? soil.topsoil : soil.base).fertility);
+    }
+    if (terrainEdits->snapshot()->soilAt(p) == quality) return;
+    terrainEdits->setSoil(p, quality);
+    refreshSoil(p, quality.value_or(50));
+}
+
+void ChunkManager::refreshSoil(TilePos p, int quality) {
+    ++soilRevision;
+    const Vec2u region{unsigned(p.x / TerrainTuning::RegionX),
+                       unsigned(p.z / TerrainTuning::RegionZ)};
+    if (billboardSets.erase(region)) ++billboardRevision_;
+    if (const auto it = treeSets.find(region); it != treeSets.end()) {
+        const auto trees = it->second;
+        for (const auto& tree : *trees) {
+            if (tree->anchor != TreeAnchor{p.x, p.y, p.z}) continue;
+            auto updated = std::make_shared<TreeInstance>(*tree);
+            updated->soilQuality = uint8_t(quality);
+            updateTree(updated, tree->bounds);
+        }
+    }
+    const ChunkCoord coord{unsigned(p.x / Chunk::SIZE_X),
+                           unsigned(p.y / Chunk::SIZE_Y),
+                           unsigned(p.z / Chunk::SIZE_Z)};
+    soilChanged.emit(coord);
+    floraChanged.emit(coord);
+}
+
 bool ChunkManager::usesSoilQuality() const {
     return terrainWorld.generatorVersion >= WorldMeta::SoilQualityVersion;
 }
@@ -1005,7 +1110,7 @@ GroundCoverProfile ChunkManager::coverProfileAt(int64_t x, int64_t z,
         if (generated.cover_id) return generated;
     }
     // A replaced or exposed substrate chooses its own cover from the region's
-    // climate and vegetation, while the quality comes from the column. Base
+    // climate and vegetation. Quality comes from the supporting block. Base
     // soils without a topsoil variant (peat) are eligible here too.
     return contextual ? GroundCoverGenerator::select(
                             region.region, soilId, *soilAssets,
@@ -1437,8 +1542,8 @@ void ChunkManager::dispatchBillboards() {
             {region,
              pool.submit_task(
                  [world = &terrainWorld, assets = soilAssets, table = treeTable,
-                  flora = floraTable, region, seed = treeSeed,
-                  floraSeed = floraSeed_, floraDay = floraDay,
+                  edits = terrainEdits->snapshot(), flora = floraTable, region,
+                  seed = treeSeed, floraSeed = floraSeed_, floraDay = floraDay,
                   near = landmarksNear(region), overrides = overrides] {
                      const auto terrain =
                          TerrainNeighborhood::capture(*world, region, *assets);
@@ -1447,6 +1552,7 @@ void ChunkManager::dispatchBillboards() {
                          RegionTreesInput input{table.get(), &terrain, region,
                                                 seed, &near};
                          input.overrides = overrides.get();
+                         input.edits = edits.get();
                          result.trees = regionBillboards(input);
                      }
                      if (flora->anyLarge()) {
@@ -1468,7 +1574,7 @@ void ChunkManager::dispatchBillboards() {
                      return result;
                  },
                  BS::pr::low),
-             overrides});
+             soilRevision, overrides});
     }
 }
 
@@ -2006,7 +2112,8 @@ void ChunkManager::collect() {
         auto job = std::move(billboardJobs[i]);
         billboardJobs.erase(billboardJobs.begin() + i);
         // A tree was removed meanwhile: the renderer asks again.
-        if (job.overrides != overrides) continue;
+        if (job.overrides != overrides || job.soilRevision != soilRevision)
+            continue;
         billboardSets[job.region] =
             std::make_shared<const RegionBillboards>(job.future.get());
         ++billboardRevision_;
@@ -2021,7 +2128,7 @@ void ChunkManager::collect() {
         treeJobs.erase(treeJobs.begin() + i);
         auto set = job.future.get();
         // A tree was cut or planted meanwhile: build the set again.
-        if (job.overrides != overrides) {
+        if (job.overrides != overrides || job.soilRevision != soilRevision) {
             regionTrees(job.region);
             continue;
         }
@@ -2841,17 +2948,18 @@ void ChunkManager::dispatchTreeJobs() {
             {region,
              pool.submit_task(
                  [world = &terrainWorld, assets = soilAssets, table = treeTable,
-                  region, seed = treeSeed, near = landmarksNear(region),
-                  overrides = overrides] {
+                  edits = terrainEdits->snapshot(), region, seed = treeSeed,
+                  near = landmarksNear(region), overrides = overrides] {
                      const auto terrain =
                          TerrainNeighborhood::capture(*world, region, *assets);
                      RegionTreesInput input{table.get(), &terrain, region, seed,
                                             &near};
                      input.overrides = overrides.get();
+                     input.edits = edits.get();
                      return generateRegionTrees(input);
                  },
                  BS::pr::high),
-             overrides});
+             soilRevision, overrides});
     }
 }
 
@@ -3880,7 +3988,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
         return;
     }
     const auto& hydro = *terrainWorld.hydrology;
-    auto floorContext = std::make_shared<BasinFloorContext>(waterTerrainEdits);
+    auto floorContext = std::make_shared<BasinFloorContext>(terrainEdits);
     const int depth = int(terrainWorld.height) * WorldWrap::RegionSize;
     const auto floor = [&](Vec2i v, int head) {
         return basinFloorAt(*floorContext, v, head);
@@ -4169,7 +4277,7 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
         return WorldWrap::delta(q.x, p.x, wrapX.tiles) * flow.x +
                wrapX.deltaTileZ(q.z, p.z) * flow.y;
     };
-    SavedWaterTerrain saved(waterTerrainEdits);
+    SavedWaterTerrain saved(terrainEdits);
     const auto solid = [&](TilePos q) {
         if (const auto* cell = tileAt(q.x, q.y, q.z)) return cell->isSolid();
         return saved.addedSolid(q);

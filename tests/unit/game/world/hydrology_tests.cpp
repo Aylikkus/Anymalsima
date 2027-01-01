@@ -4078,7 +4078,7 @@ TEST(hydrology_broken_bank_fills_unloaded_valley) {
     EditMap summaries;
     for (const auto& [key, edit] : edits) summaries.emplace(key, edit);
     TerrainEdits saved(std::move(summaries));
-    f.chunks.setWaterTerrainEdits(&saved);
+    f.chunks.setTerrainEdits(saved);
     const TilePos valley{gate.x, head - 7, gate.z + Length * direction};
     const Vec2i downstream{upstream.x - 8, upstream.z};
     const auto river = terrain.waterAt(downstream.x, downstream.y);
@@ -4396,7 +4396,7 @@ TEST(hydrology_bed_fast_seam_edit_stays_dry_on_reload) {
     TerrainEdits edits;
     TerrainEditTracker tracker(f.chunks, edits);
     tracker.watch(f.editor);
-    f.chunks.setWaterTerrainEdits(&edits);
+    f.chunks.setTerrainEdits(edits);
 
     struct IceTerrain final : surface_ice::Terrain {
         explicit IceTerrain(ChunkManager& chunks) : chunks(chunks) {}

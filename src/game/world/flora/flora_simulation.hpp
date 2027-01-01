@@ -173,7 +173,8 @@ class FloraSimulation {
         return (uint64_t(uint32_t(binX)) << 32) | uint32_t(binZ);
     }
     std::unordered_set<ChunkCoord> coverPending;
-    Signal<const ChunkCoord&>::Connection readyConnection, removedConnection;
+    Signal<const ChunkCoord&>::Connection readyConnection, removedConnection,
+        soilConnection;
     Signal<const BlockChange&>::Connection editConnection;
     double lastToday = 0;
 };

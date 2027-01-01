@@ -600,7 +600,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   Earlier geometry versions stay frozen.
 - `TreeInstance::growthAge`: growth stops at the end of the lifespan, or at
   a root cut of a species that does not resprout (`skeleton->dead`). The
-  anchor column's soil quality multiplies this growth age (1.0 through 50,
+  anchor block's soil quality multiplies this growth age (1.0 through 50,
   linear to 1.5 at 100); saved cut ages are growth ages and convert back
   with the same rate. Birth days, lifespan values and dates stay
   chronological, and rate-1 legacy trees and cuts replay unchanged.

@@ -125,8 +125,9 @@ void FloraRenderer::rebuild(const ChunkCoord& coord, ChunkPlants& cache,
         if (!p.species || p.species > species.items.size()) continue;
         const auto& flora = species.get(p.species);
         const double rate =
-            world.growthRateAt(int64_t(coord.x) * Chunk::SIZE_X + p.tileX(),
-                               int64_t(coord.z) * Chunk::SIZE_Z + p.tileZ());
+            chunks.growthRateAt({int(coord.x) * Chunk::SIZE_X + p.tileX(),
+                                 int(coord.y) * Chunk::SIZE_Y + p.y,
+                                 int(coord.z) * Chunk::SIZE_Z + p.tileZ()});
         const auto state =
             flora_growth::at(flora, p.seed,
                              flora_growth::effectiveAge(
@@ -236,7 +237,7 @@ void FloraRenderer::rebuildGrass(const ChunkCoord& coord, ChunkPlants& cache) {
                     table, world, tx, ty, tz, tile,
                     grassEdits ? grassEdits->snapshot()->grassAt({tx, ty, tz})
                                : nullptr,
-                    grassDay);
+                    grassDay, chunks.supportQuality({tx, ty, tz}));
                 if (!patch.rule) continue;
                 const auto sky =
                     foliage_light::sampleSky(chunks, skyMap, tx, ty + 1, tz);
@@ -359,8 +360,8 @@ void FloraRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
             const auto* entry = billboardMesh(b.species);
             if (!entry) continue;
             const uint16_t seed = uint16_t(b.hash >> 16);
-            const double rate = world.growthRateAt(int64_t(std::floor(b.x)),
-                                                   int64_t(std::floor(b.z)));
+            const double rate = chunks.growthRateAt(
+                {int(std::floor(b.x)), int(b.y) - 1, int(std::floor(b.z))});
             const auto state =
                 flora_growth::at(flora, seed,
                                  flora_growth::effectiveAge(

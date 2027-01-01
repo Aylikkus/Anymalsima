@@ -47,6 +47,19 @@ Bytes encode(const EditMap& columns, const SectionContainer& extra) {
     }
     SectionContainer container = extra;
     container.put("EDIT", EditSectionVersion, out.take());
+    if (!columns.soils.empty()) {
+        BinaryWriter data;
+        data.write(uint32_t(columns.soils.size()));
+        for (const auto& [key, cells] : columns.soils) {
+            data.write(key);
+            data.write(uint32_t(cells->size()));
+            for (const auto& [index, quality] : *cells) {
+                data.write(index);
+                data.write(quality);
+            }
+        }
+        container.put("SOIL", 1, data.take());
+    }
     if (!columns.fields.empty()) {
         BinaryWriter grassData;
         grassData.write(uint32_t(columns.fields.size()));
@@ -187,6 +200,33 @@ File decode(ByteView bytes) {
         }
         if (!in.atEnd()) throw SerializationError("trailing GRAS data");
         file.extra.remove("GRAS");
+    }
+    if (const auto* section = file.extra.find("SOIL")) {
+        if (section->version != 1)
+            throw SerializationError("unsupported SOIL version");
+        BinaryReader in(section->data);
+        auto count = in.read<uint32_t>();
+        if (count > MaxColumns)
+            throw SerializationError("too many SOIL columns");
+        while (count--) {
+            const auto key = in.read<uint64_t>();
+            auto n = in.read<uint32_t>();
+            auto cells = std::make_shared<SoilCells>();
+            if (!n || n > WORLD_HEIGHT_Y * 256 ||
+                uint32_t(key) > INT32_MAX / 16 ||
+                (key >> 32) > INT32_MAX / 16 ||
+                !file.columns.soils.emplace(key, cells).second)
+                throw SerializationError("invalid SOIL column");
+            while (n--) {
+                const auto i = in.read<uint32_t>();
+                const auto q = in.read<uint8_t>();
+                if (i >= WORLD_HEIGHT_Y * 256 || q > 100 ||
+                    !cells->emplace(i, q).second)
+                    throw SerializationError("invalid SOIL cell");
+            }
+        }
+        if (!in.atEnd()) throw SerializationError("trailing SOIL data");
+        file.extra.remove("SOIL");
     }
     // Known sections are rebuilt from fields on encode.
     file.extra.remove("EDIT");

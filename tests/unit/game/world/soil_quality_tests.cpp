@@ -56,6 +56,31 @@ TEST(soil_quality_baseline_distribution) {
     EQUAL(soil_quality::percentFromValue(.5 + .30), 100, "high endpoint");
 }
 
+TEST(soil_quality_depth_and_horizons) {
+    World world{};
+    world.width = world.height = 16;
+    world.genSettings.seed = 734;
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    const int n = world.wrap().tiles;
+    bool pocket = false, independent = false;
+    for (int x = 0; x < 256; ++x) {
+        const auto q = [&](int y) {
+            return soil_quality::natural(100, 734, x, y, 19, 400, n, n, false);
+        };
+        EQUAL(q(400), 100, "surface retained");
+        CHECK(q(399) < 100 && q(399) >= 72);
+        CHECK(q(395) <= 70);
+        pocket |= q(-32) != q(-64);
+        const int layer = world.naturalSoilQuality({x, -32, 19}, -32, 1);
+        independent |= layer != world.soilQualityAt(x, 19);
+        EQUAL(world.naturalSoilQuality({x, 396, 19}, 400),
+              world.naturalSoilQuality({x + n, 396, 19}, 400), "subsoil wrap");
+    }
+    CHECK(pocket && independent);
+    EQUAL(soil_quality::placed(.7f), 35, "placed loam");
+    EQUAL(soil_quality::placed(.1f), 5, "placed sand");
+}
+
 TEST(soil_quality_cover_curve) {
     EQUAL(soil_quality::coverDensity(0), 0, "bare");
     EQUAL(soil_quality::coverDensity(25), 8, "half potential");

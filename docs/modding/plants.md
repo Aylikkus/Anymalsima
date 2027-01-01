@@ -80,10 +80,18 @@ and grows both overlay and blades to full density over the grass recipe's
 `maturity_days` (12 by default). An exposed column inside a
 `Water` or `Deep Water` region evaluates land rules as `Shore`; a submerged
 column evaluates water land rules and can use a cover with
-`allow_underwater: true`. From generator 33 its **density** (0 to 1) is the
-column's soil quality (0 to 100): below 50 it rises linearly to full cover,
-above 50 it stays full. Slopes still thin it, and climate still picks the
-tint. Older worlds keep the noise-described density below.
+`allow_underwater: true`. From generator 33, **density** rises linearly to full
+cover as the supporting block's quality goes from 0 to 50. Above 50 it
+stays full. Slopes still thin it, and climate still picks the tint.
+
+Natural surface quality varies across the landscape. Digging exposes the
+existing subsoil rating. A placed soil block starts at the nearest integer
+to `50 × fertility`, using the block's own properties (including the
+topsoil variant where present). For example, ordinary loam starts at 35%
+at any elevation. Replacing a block resets its rating. Soil compatibility
+filters continue to read the material properties. In a development build,
+point at the block and open **F3 → Inspect** to see its quality and growth
+multiplier.
 
 ```jsonc
 {
@@ -371,7 +379,7 @@ Time is measured in game days (72 real minutes each at normal speed).
 | `regrow_after_harvest_days` | after a harvest the plant regrows its flowers or fruit this many days later; without it, harvesting removes the plant |
 | `season_mask` | reserved for seasons; only `null` is accepted |
 
-The column's soil quality (0–100) speeds up the juvenile stages and regrowth
+The supporting block's soil quality (0–100) speeds up the juvenile stages and regrowth
 without changing the species' lifespan: normal through 50, then linearly up
 to 1.5× at 100. A mature plant therefore looks the same on quality 50 and 100;
 it simply reaches maturity and regrows its harvest sooner.

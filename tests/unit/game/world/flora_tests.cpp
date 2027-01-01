@@ -1232,6 +1232,79 @@ TEST(dense_grass_mesh) {
 }
 
 #include "world/save/terrain_edits_codec.hpp"
+TEST(soil_quality_stacked_beds) {
+    FloraStream f;
+    f.world.generatorVersion = WorldMeta::GeneratorVersion;
+    auto& chunks = *f.chunks;
+    chunks.setTerrainEdits(f.skyEdits);
+    const auto& blocks = f.assets.getStorage<Block>();
+    WorldEditor editor(chunks, nullptr, blocks);
+    f.load(17, 18);
+    const auto columns = chunks.generatedColumns(17, 18);
+    CHECK(columns);
+    const uint8_t loam = blocks.get(std::string("blocks.loam")).id;
+    const uint8_t sand = blocks.get(std::string("blocks.sand")).id;
+    TilePos top{};
+    for (int i = 0; i < 256; ++i) {
+        TilePos p{17 * 16 + i % 16, columns->columns[i].surface_y,
+                  18 * 16 + i / 16};
+        if (chunks.soilQualityAt(p) &&
+            chunks.soilQualityAt({p.x, p.y - 1, p.z})) {
+            top = p;
+            break;
+        }
+    }
+    CHECK(top.y);
+    TilePos below{top.x, top.y - 1, top.z}, bed{top.x, top.y + 32, top.z};
+    CHECK(f.skyEdits.snapshot()->soils.empty());
+    CHECK(chunks.soilQualityAt(top) == f.world.soilQualityAt(top.x, top.z));
+    auto buried = chunks.soilQualityAt(below);
+    CHECK(buried == f.world.naturalSoilQuality(below, top.y));
+    CHECK(!chunks.soilQualityAt(bed) && !chunks.setSoilQuality(bed, 100));
+    CHECK(editor.setBlock(bed, loam) == EditStatus::Applied);
+    CHECK(chunks.soilQualityAt(bed) == 35);
+    const auto snapshot = f.skyEdits.snapshot();
+    CHECK(chunks.setSoilQuality(top, 100));
+    CHECK(chunks.growthRateAt(top) == 1.5);
+    CHECK(chunks.growthRateAt(bed) == 1.);
+    CHECK(chunks.soilQualityAt(below) == buried);
+    CHECK(!snapshot->soilAt(top));
+    CHECK(!chunks.setSoilQuality(top, 101));
+    CHECK(
+        chunks.setSoilQuality({bed.x + f.world.wrap().tiles, bed.y, bed.z}, 0));
+    CHECK(chunks.soilQualityAt(bed) == 0 && chunks.soilQualityAt(top) == 100);
+    const auto bytes = terrain_edits_codec::encode(*f.skyEdits.snapshot());
+    auto file = terrain_edits_codec::decode(bytes);
+    CHECK(file.columns.soilAt(bed) == 0 && file.columns.soilAt(top) == 100);
+    CHECK(terrain_edits_codec::encode(file.columns, file.extra) == bytes);
+    auto invalid = file.columns;
+    auto badCells = std::make_shared<SoilCells>();
+    (*badCells)[grass::index(top)] = 101;
+    invalid.soils[grass::column(top)] = badCells;
+    test::expectThrows(
+        [&] {
+            terrain_edits_codec::decode(terrain_edits_codec::encode(invalid));
+        },
+        "out-of-range SOIL quality");
+    TerrainEdits restored(std::move(file.columns));
+    const ChunkCoord coord{17, unsigned(bed.y / 16), 18};
+    const auto saved =
+        region_file::merge(RegionData{}, chunks.snapshotRegion({2, 2}));
+    chunks.unregister(coord);
+    CHECK(!chunks.soilQualityAt(bed));
+    chunks.setTerrainEdits(restored);
+    f.load(17, 18, saved.chunks.at(RegionData::localIndex(coord)), nullptr,
+           int(coord.y));
+    CHECK(chunks.soilQualityAt(bed) == 0);
+    CHECK(editor.removeBlock(top) == EditStatus::Applied);
+    CHECK(!restored.snapshot()->soilAt(top) && !chunks.soilQualityAt(top));
+    CHECK(chunks.soilQualityAt(below) == buried);
+    CHECK(editor.setBlock(top, loam) == EditStatus::Applied);
+    CHECK(chunks.soilQualityAt(top) == 35);
+    CHECK(editor.setBlock(bed, sand) == EditStatus::Applied);
+    CHECK(chunks.soilQualityAt(bed) == 5);
+}
+
 TEST(dense_grass_save) {
     TerrainEdits edits;
     auto natural = edits.snapshot();
@@ -1342,9 +1415,9 @@ TEST(flora_cover_regrows_on_any_soil) {
     CHECK(tileAt(exposed)->cover != 0 && early > 0 && early < 15);
     const auto* regrowing = edits.snapshot()->grassAt(exposed);
     CHECK(regrowing && regrowing->state == grass::State::Regrowing);
-    const auto earlyPatch =
-        grass::at(table, f.world, exposed.x, exposed.y, exposed.z,
-                  *tileAt(exposed), regrowing, 1.2);
+    const auto earlyPatch = grass::at(table, f.world, exposed.x, exposed.y,
+                                      exposed.z, *tileAt(exposed), regrowing,
+                                      1.2, f.chunks->supportQuality(exposed));
     CHECK(earlyPatch.rule && earlyPatch.height > .005f &&
           earlyPatch.height < earlyPatch.mature * .25f);
     settle(13.0);
@@ -1395,7 +1468,7 @@ TEST(dense_grass_actions) {
     TerrainEdits edits;
     auto act = [&](grass::Action action, double day) {
         return grass::apply(action, p, cell, cover, table, w, edits, day, store,
-                            inventory);
+                            inventory, w.soilQualityAt(p.x, p.z));
     };
     using enum grass::Action;
     auto yield = act(Cut, 1);
@@ -1406,7 +1479,8 @@ TEST(dense_grass_actions) {
         terrain_edits_codec::encode(*edits.snapshot()));
     auto resolve = [&](double day) {
         return grass::at(table, w, p.x, p.y, p.z, cell.tile,
-                         loaded.columns.grassAt(p), day);
+                         loaded.columns.grassAt(p), day,
+                         w.soilQualityAt(p.x, p.z));
     };
     CHECK(resolve(1).growth == 0 && resolve(2).height > resolve(1).height &&
           resolve(8).growth == 1);

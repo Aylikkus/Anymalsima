@@ -452,6 +452,8 @@ void WorldEditor::commit(Pending& pending) {
             change.before.liquid != change.after.liquid ||
             change.beforeShape != change.afterShape || change.piecesChanged)
             chunks.waterBlockEdited(change.pos);
+        if (change.before.block_id != change.after.block_id)
+            chunks.soilBlockChanged(change.pos, change.after.block_id);
         blockChanged.emit(change);
     }
 }

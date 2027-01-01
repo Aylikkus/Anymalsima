@@ -14,7 +14,11 @@
 //              Voxel indices use structure_voxels::cellIndex. Structure
 //              additions and sparse terrain pieces carry their exact geometry
 //              and provenance in chunk_codec blobs.
-// It mirrors edits stored in region files so distant terrain can show them
+//   "SOIL" v1: u32 column count, then {u64 column key, u32 count,
+//              {u32 full-height cell index, u8 quality 0..100}...}.
+//              Authoritative for placed or modified soil, even if the
+//              material matches the generated one.
+// EDIT mirrors edits stored in region files so distant terrain can show them
 // for regions that are not loaded. Unknown sections are kept in `extra`.
 namespace terrain_edits_codec {
 

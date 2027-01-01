@@ -2,16 +2,16 @@
 
 #include <cstdint>
 
-// Soil quality is a property of the horizontal column, not of the block that
-// happens to be on it. It is a pure baseline field of the world seed, the
-// generator version and canonical tile X/Z, so it is available for columns
-// that are unloaded, full of rock, or air.
-//
-// The effective lookup is World::soilQualityAt (or the TerrainNeighborhood
-// method for workers). A later gameplay modifier can replace that single
-// lookup with a sparse override without touching terrain generation; the
-// baseline itself needs no save bytes.
+// The regional field describes untouched surface soil only. Gameplay reads
+// a specific supporting cell through ChunkManager.
 namespace soil_quality {
+
+// The surface is the original generated horizon, never the edited skyline.
+// A separate horizon salt gives independent deposits their own distribution.
+int natural(int regional, uint64_t seed, int64_t x, int y, int64_t z,
+            int surfaceY, int periodX, int periodZ, bool sphere,
+            uint32_t horizon = 0);
+int placed(float fertility);
 
 // Integer percent 0-100. Worlds older than WorldMeta::SoilQualityVersion
 // return the neutral 50, preserving their generated cover and growth.

@@ -96,6 +96,8 @@ bool advanceFlora(FloraLayer& layer, const DataStorage<Flora>& species,
 FloraSimulation::FloraSimulation(ChunkManager& chunks, const IAssets& assets,
                                  const World& world, const SkyHeightMap& sky)
     : chunks(chunks), assets(assets), world(world), sky(sky) {
+    soilConnection = chunks.soilChanged.connect(
+        [this](const ChunkCoord& c) { coverPending.insert(c); });
     readyConnection = chunks.becameReady.connect([this](const ChunkCoord& c) {
         loaded.push_back(c);
         // Saved edits may have left soil without cover, and saved regrowth
@@ -126,6 +128,7 @@ FloraSimulation::FloraSimulation(ChunkManager& chunks, const IAssets& assets,
 }
 
 FloraSimulation::~FloraSimulation() {
+    chunks.soilChanged.disconnect(soilConnection);
     chunks.becameReady.disconnect(readyConnection);
     chunks.removed.disconnect(removedConnection);
     if (editor) editor->blockChanged.disconnect(editConnection);
@@ -143,9 +146,9 @@ void FloraSimulation::setGrassEdits(TerrainEdits* e) {
 
 double FloraSimulation::growthRateAt(const ChunkCoord& coord,
                                      const FloraInstance& plant) const {
-    const int64_t x = int64_t(coord.x) * Chunk::SIZE_X + plant.tileX();
-    const int64_t z = int64_t(coord.z) * Chunk::SIZE_Z + plant.tileZ();
-    return world.growthRateAt(x, z);
+    return chunks.growthRateAt({int(coord.x) * Chunk::SIZE_X + plant.tileX(),
+                                int(coord.y) * Chunk::SIZE_Y + plant.y,
+                                int(coord.z) * Chunk::SIZE_Z + plant.tileZ()});
 }
 
 void FloraSimulation::watch(WorldEditor& value) {
@@ -179,7 +182,7 @@ void FloraSimulation::update(double today) {
                             duration = r.recipe.maturity;
                             break;
                         }
-                    if ((day - e.day) * world.growthRateAt(p.x, p.z) < duration)
+                    if ((day - e.day) * chunks.growthRateAt(p) < duration)
                         return false;
                     // Keep the event until the saved tile reaches its target
                     // density (or the chunk is loaded again).
@@ -189,7 +192,7 @@ void FloraSimulation::update(double today) {
                 }
                 for (const auto& r : chunks.floraSpecies().grass())
                     if (r.site.id == e.species)
-                        return (day - e.day) * world.growthRateAt(p.x, p.z) >=
+                        return (day - e.day) * chunks.growthRateAt(p) >=
                                (e.state == grass::State::Planted
                                     ? r.recipe.maturity
                                     : r.recipe.recovery);
@@ -804,6 +807,13 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                     const int worldX = int(coord.x) * Chunk::SIZE_X + x;
                     const int worldZ = int(coord.z) * Chunk::SIZE_Z + z;
                     const int tileY = int(coord.y) * Chunk::SIZE_Y + y;
+                    const Tile* above = y + 1 < Chunk::SIZE_Y
+                                            ? &chunk.tiles[z][y + 1][x]
+                                        : upper ? &upper->tiles[z][0][x]
+                                                : nullptr;
+                    const int worldY = tileY + 1;
+                    const int index = sky::Tile::index(x, z);
+                    if (above && !above->isAir()) continue;
                     const auto* event =
                         edits ? edits->grassAt({worldX, tileY, worldZ})
                               : nullptr;
@@ -814,6 +824,10 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                     uint8_t cover = column.soil.cover;
                     int target = column.soil.coverDensity;
                     bool submerged = false;
+                    const int quality =
+                        qualityMode
+                            ? chunks.supportQuality({worldX, tileY, worldZ})
+                            : 50;
                     if (qualityMode) {
                         // Evaluate the supporting soil that is there now,
                         // including a replacement at another Y in the column.
@@ -829,9 +843,7 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                         target = std::clamp(
                             int(std::lround(
                                 GroundCoverGenerator::densityFromQuality(
-                                    profile,
-                                    chunks.soilQualityAt(worldX, worldZ),
-                                    column.slope) *
+                                    profile, quality, column.slope) *
                                 world.coverFactor(
                                     world.vegetationAt(worldX, worldZ)))),
                             0, 15);
@@ -840,13 +852,6 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                     }
                     if (!cover || target <= 0) continue;
                     if (tile.cover && tile.cover != cover) continue;
-                    const Tile* above = y + 1 < Chunk::SIZE_Y
-                                            ? &chunk.tiles[z][y + 1][x]
-                                        : upper ? &upper->tiles[z][0][x]
-                                                : nullptr;
-                    const int worldY = tileY + 1;
-                    const int index = sky::Tile::index(x, z);
-                    if (above && !above->isAir()) continue;
                     const int density = tile.cover ? tile.coverDensity() : 0;
                     if (density >= target) continue;
                     if (skyTile->direct(index, worldY) < 15) {
@@ -854,8 +859,7 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                         continue;
                     }
                     if (!above && skyTile->top(index) == worldY) continue;
-                    const double rate =
-                        qualityMode ? chunks.growthRateAt(worldX, worldZ) : 1.0;
+                    const double rate = soil_quality::growthRate(quality);
                     const bool regrowing =
                         event && event->state == grass::State::Regrowing &&
                         event->block == tile.block_id && event->cover == cover;
@@ -921,8 +925,7 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                             landforms::saltFlatAt(world, worldX, worldZ);
                         site.context = world.featureContext.get();
                         const auto patch = grass::sample(
-                            table, world, worldX, worldZ, site,
-                            world.soilQualityAt(worldX, worldZ), 0);
+                            table, world, worldX, worldZ, site, quality, 0);
                         if (patch.rule) species = patch.rule->site.id;
                     }
                     started.push_back(

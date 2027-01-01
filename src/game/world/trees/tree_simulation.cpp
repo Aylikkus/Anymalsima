@@ -1192,7 +1192,9 @@ bool TreeSimulation::plant(TilePos ground, uint8_t species, double now) {
     today = now;
     const auto* rule = chunks.treeSpecies().find(species);
     if (!rule) return false;
-    ground.x = int(chunks.wrap().wrapTile(ground.x));
+    const auto t =
+        chunks.topology().canonicalTile(ground.x, ground.z).canonical;
+    ground = {int(t.x), ground.y, int(t.z)};
     const auto base = chunks.cellAt(ground.x, ground.y, ground.z);
     const Tile* above = chunks.tileAt(ground.x, ground.y + 1, ground.z);
     if (!base || !base->tile.isSolid() || base->shape.code() || !above ||
@@ -1213,9 +1215,9 @@ bool TreeSimulation::plant(TilePos ground, uint8_t species, double now) {
     record.seed = uint32_t(record.key ^ (record.key >> 32));
     record.birthDay = int32_t(std::floor(now));
     record.headroom = float(top - (ground.y + 1));
-    const auto tree = buildPlantedTree(
-        chunks.treeSpecies(), record,
-        chunks.soilQualityAt(record.anchor.x, record.anchor.z));
+    const auto tree =
+        buildPlantedTree(chunks.treeSpecies(), record,
+                         chunks.soilQualityAt(ground).value_or(50));
     if (!tree) return false;
     commitTree(std::move(record), tree, {});
     // Growth reaches its chunks through the sweep (their stamps predate

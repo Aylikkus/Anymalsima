@@ -55,6 +55,36 @@ int percentFromValue(double value) {
     return std::clamp(q, 0, 100);
 }
 
+int placed(float fertility) {
+    return int(std::lround(50 * std::clamp(fertility, 0.f, 1.f)));
+}
+
+int natural(int regional, uint64_t seed, int64_t x, int y, int64_t z,
+            int surfaceY, int periodX, int periodZ, bool sphere,
+            uint32_t horizon) {
+    const auto depth = int64_t(surfaceY) - y;
+    if (!depth && !horizon) return regional;
+    // Interpolate independent, horizontally seamless noise slices every
+    // four blocks. Floor division also works below world Y zero.
+    const int slice = int(std::floor(double(y) / 4));
+    const auto field = [&](int level) {
+        const uint32_t salt = uint32_t(seed) ^ uint32_t(seed >> 32) ^
+                              0x83abe213u ^ (uint32_t(level) * 0x9e3779b9u) ^
+                              (horizon * 0x85ebca6bu);
+        return SoilGenerator::columnField(x, z, 11, salt, periodX, periodZ,
+                                          sphere);
+    };
+    const double local =
+        std::lerp(field(slice), field(slice + 1), smooth((y - slice * 4) / 4.));
+    if (horizon) regional = percentFromValue(local);
+    if (!depth) return regional;
+    constexpr double retention[] = {1., .72, .49, .30, .14};
+    const double weight = depth > 0 && depth < 5 ? retention[depth] : 0.;
+    // Most deep soil is poor, with rare richer pockets.
+    const double deposit = 5 + 65 * local * local;
+    return int(std::lround(std::lerp(deposit, double(regional), weight)));
+}
+
 int coverDensity(int quality) {
     const int q = std::clamp(quality, 0, 100);
     return int(std::lround(15.0 * std::min(q, 50) / 50.0));

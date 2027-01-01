@@ -401,6 +401,12 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     snowSoft.initVec4("u_material_soft", {-1.f, 0.f, 0.f, 0.f});
     try {
         auto file = save_catalog::readTerrainEdits(slot);
+        for (const auto& [key, cells] : file.columns.soils) {
+            const auto p = grass::position(key, 0);
+            if (p.x >= this->world->width * WorldWrap::RegionSize ||
+                p.z >= this->world->height * WorldWrap::RegionSize)
+                throw SerializationError("invalid SOIL column");
+        }
         for (const auto& [key, cells] : file.columns.fields)
             for (const auto& [cell, e] : *cells) {
                 const auto p = grass::position(key, cell);
@@ -408,7 +414,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
                 if (p.x >= this->world->width * WorldWrap::RegionSize ||
                     p.z >= this->world->height * WorldWrap::RegionSize ||
                     e.species > species.items.size() ||
-                    !species.get(e.species).grass ||
+                    (e.species && !species.get(e.species).grass) ||
                     e.cover > context.assets->getStorage<GroundCover>()
                                   .items.size() ||
                     e.block > context.assets->getStorage<Block>().items.size())
@@ -419,7 +425,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         editsExtra = std::move(file.extra);
     } catch (const std::exception& e) {
         throw SerializationError(
-            std::string("Cannot restore terrain and grass: ") + e.what());
+            std::string("Cannot restore terrain, soil and grass: ") + e.what());
     }
     terrainLod = std::make_unique<TerrainLodManager>(
         *this->world, *context.assets, context.threadPool, quality,
@@ -496,6 +502,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         *generator, context.threadPool, mesher.get(), *this->world.get(),
         context.assets,
         entry ? std::optional(std::move(entry->landmarks)) : std::nullopt);
+    chunkManager->setTerrainEdits(*edits);
     setupConstructionFixture();
     setupSnowFixture();
     setupIceFixture();
@@ -806,7 +813,6 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     // compared directly with generated terrain for distant edits.
     editTracker = std::make_unique<TerrainEditTracker>(*chunkManager, *edits);
     editTracker->watch(*editor);
-    chunkManager->setWaterTerrainEdits(edits.get());
     locationMgr = std::make_unique<LocationManager>(*chunkManager, *this->world,
                                                     regionStore.get());
 
@@ -3450,7 +3456,8 @@ void GameplayState::useTool(int mouseX, int mouseY) {
             auto cell = chunk.cellAt(p.x % 16, p.y % 16, p.z % 16);
             result =
                 grass::apply(action, p, cell, cover.cover_id, table, *world,
-                             *edits, clock.days(), store, grassInventory);
+                             *edits, clock.days(), store, grassInventory,
+                             chunkManager->supportQuality(p));
             if (result) chunk.tiles[p.z % 16][p.y % 16][p.x % 16] = cell.tile;
         });
         if (result) {

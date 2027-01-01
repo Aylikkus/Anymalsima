@@ -2416,7 +2416,9 @@ TEST(tree_reload_catches_up) {
     // A sapling planted on day 0 in a saved chunk: reloading on day 1500
     // grows its wood into the stored tiles, and a hole the player made in
     // older wood stays.
+    TerrainEdits edits;
     TreeStream f;
+    f.chunks->setTerrainEdits(edits);
     const unsigned cx = 17, cz = 17;
     f.load(cx, cz);
     WorldEditor editor(*f.chunks, nullptr, f.assets.getStorage<Block>());
@@ -2427,7 +2429,22 @@ TEST(tree_reload_catches_up) {
     while (y > 0 &&
            !(f.chunks->tileAt(x, y, z) && f.chunks->tileAt(x, y, z)->isSolid()))
         --y;
+    const auto loam =
+        f.assets.getStorage<Block>().get(std::string("blocks.loam")).id;
+    CHECK(editor.setBlock({x, y, z}, loam) == EditStatus::Applied ||
+          f.chunks->tileAt(x, y, z)->block_id == loam);
+    CHECK(f.chunks->setSoilQuality({x, y, z}, 78));
+    const auto plantedQuality = [&](TreeStream& stream) {
+        const auto column = stream.chunks->treeColumn(cx, cz);
+        for (const auto& entry : column->trees)
+            if (entry.tree->key == plantedTreeKey({x, y, z}))
+                return int(entry.tree->soilQuality);
+        return -1;
+    };
     CHECK(sim.plant({x, y, z}, species("trees.spruce").id, 0));
+    EQUAL(plantedQuality(f), 78, "planted tree uses supporting soil");
+    CHECK(f.chunks->setSoilQuality({x, y, z}, 91));
+    EQUAL(plantedQuality(f), 91, "loaded tree refreshes");
     const auto snapshot = f.chunks->snapshotRegion({2, 2});
     const auto data = region_file::decode(
         region_file::encode(region_file::merge(RegionData{}, snapshot)));
@@ -2437,10 +2454,15 @@ TEST(tree_reload_catches_up) {
         stored[sy] = data.chunks.at(index);
         plants[sy] = data.flora.at(index);
     }
+    TerrainEdits restored(terrain_edits_codec::decode(
+                              terrain_edits_codec::encode(*edits.snapshot()))
+                              .columns);
     TreeStream g;
+    g.chunks->setTerrainEdits(restored);
     g.chunks->setTreeOverrides(f.chunks->treeOverrides());
     g.chunks->setFloraDay(1500);
     g.load(cx, cz, stored, plants);
+    EQUAL(plantedQuality(g), 91, "tree worker uses saved soil");
     const uint8_t wood =
         g.chunks->treeSpecies().find(species("trees.spruce").id)->woodBlock;
     const TreeAnchor anchor{x, y, z};

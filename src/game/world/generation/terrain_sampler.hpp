@@ -302,7 +302,7 @@ struct TerrainNeighborhood {
         if (!featureContext) return 1;
         return features::coverFactor(*featureContext->catalog, weights);
     }
-    // Effective 0-100 quality: the baseline field with local flag rules.
+    // Surface potential including regional vegetation rules.
     int soilQuality(int64_t x, int64_t z) const {
         if (isSphere()) {
             const auto cell = topology.canonicalTile(x, z).canonical;
@@ -327,8 +327,13 @@ struct TerrainNeighborhood {
                                       vegetationAt(x, z), double(wx),
                                       double(wz), worldSeed);
     }
-    double growthRate(int64_t x, int64_t z) const {
-        return soil_quality::growthRate(soilQuality(x, z));
+    int naturalSoilQuality(int64_t x, int y, int64_t z, int surfaceY,
+                           uint32_t horizon = 0) const {
+        if (y == surfaceY && !horizon) return soilQuality(x, z);
+        const auto p = topology.canonicalTile(x, z).canonical;
+        return soil_quality::natural(
+            soilQuality(x, z), worldSeed, p.x, y, p.z, surfaceY, periodX(),
+            wrapsZ() ? periodZ() : 0, isSphere(), horizon);
     }
     // Uses the immutable catalog and signed regions captured for this job.
     float polarWeight(double x, double z) const;

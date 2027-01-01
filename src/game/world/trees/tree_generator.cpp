@@ -8,6 +8,7 @@
 
 #include "items/rock.hpp"
 #include "items/soil.hpp"
+#include "world/editing/terrain_edits.hpp"
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/generation/vegetation_flags.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
@@ -480,8 +481,12 @@ TreeInstancePtr RegionGenerator::build(const TreeSpeciesRule& r, int64_t x,
     tree->species = r.id;
     tree->seed = hash ^ in.seed;
     tree->anchor = {int(wrapX(x)), anchorY, int(z)};
-    tree->soilQuality = uint8_t(
-        std::clamp(in.terrain->soilQuality(int64_t(x), int64_t(z)), 0, 100));
+    const TilePos support{tree->anchor.x, anchorY, int(z)};
+    const auto quality = in.edits ? in.edits->soilAt(support) : std::nullopt;
+    tree->soilQuality =
+        uint8_t(quality ? *quality
+                        : in.terrain->naturalSoilQuality(support.x, anchorY, z,
+                                                         env(x, z).surfaceY));
     const auto& growth = r.species.growth;
     const double u = double(hash & 0xFFFF) / 65535.0;
     if (r.landmark) {
@@ -686,10 +691,21 @@ TreeSet generateRegionTrees(const RegionTreesInput& input) {
                 record.anchor.x / RegionTiles != int(input.region.x) ||
                 record.anchor.z / RegionTiles != int(input.region.y))
                 continue;
-            if (auto tree =
-                    buildPlantedTree(*input.table, record,
-                                     input.terrain->soilQuality(
-                                         record.anchor.x, record.anchor.z)))
+            const auto& a = record.anchor;
+            const auto quality = input.edits
+                                     ? input.edits->soilAt({a.x, a.y, a.z})
+                                     : std::nullopt;
+            const int q = [&] {
+                if (quality) return *quality;
+                const TerrainSampler terrain(*input.terrain);
+                const auto cliff = terrain.cliff(a.x, a.z);
+                const bool floor = cliff.present && a.y < cliff.roofUnderY;
+                const int surface =
+                    floor ? cliff.floorY : terrain.sample(a.x, a.z).surface_y;
+                return input.terrain->naturalSoilQuality(a.x, a.y, a.z, surface,
+                                                         floor ? 1 : 0);
+            }();
+            if (auto tree = buildPlantedTree(*input.table, record, q))
                 out.push_back(std::move(tree));
         }
         std::sort(out.begin(), out.end(),

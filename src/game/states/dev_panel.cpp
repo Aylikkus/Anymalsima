@@ -25,6 +25,7 @@
 #include "world/climate/local_time.hpp"
 #include "world/climate/world_calendar.hpp"
 #include "world/climate/world_climate.hpp"
+#include "world/editing/terrain_edits.hpp"
 #include "world/flora/flora_simulation.hpp"
 #include "world/hydrology/surface_ice.hpp"
 #include "world/placeables/item_presentation.hpp"
@@ -626,6 +627,20 @@ void DevPanel::buildInspect() {
                                    : std::string("Air"));
     ImGui::Text("Block: %s (id %u), piece %u", blockName.c_str(),
                 unsigned(hit.tile.block_id), unsigned(hit.pieceId));
+    const TilePos support{hit.tx, hit.ty, hit.tz};
+    if (const auto q = owner.chunkManager->soilQualityAt(support)) {
+        const auto t = owner.chunkManager->topology()
+                           .canonicalTile(hit.tx, hit.tz)
+                           .canonical;
+        const bool assigned = owner.edits->snapshot()
+                                  ->soilAt({int(t.x), hit.ty, int(t.z)})
+                                  .has_value();
+        ImGui::Text("Soil quality: %d%% (%s)   Growth: %.2fx", *q,
+                    assigned ? "placed or modified" : "natural",
+                    soil_quality::growthRate(*q));
+    } else {
+        ImGui::TextDisabled("Soil quality: N/A");
+    }
     ImGui::Text("Shape: code %u, %s", unsigned(hit.shape.code()),
                 shapeDescription(hit.shape).c_str());
     ImGui::Text("Light: sun %u, artificial %u, liquid %u",

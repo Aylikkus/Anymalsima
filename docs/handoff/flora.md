@@ -687,7 +687,10 @@ Tables, beds, torches: data-defined objects placed by the player.
   50). Two periodic value-noise scales with a mirror-image tail give equal
   endpoint rarity; `World::soilQualityAt` and
   `TerrainNeighborhood::soilQuality` wrap both axes and work for unloaded,
-  rock and air columns.
+  rock and air columns. Those values describe surface potential only.
+  Gameplay queries the supporting tile through `ChunkManager::soilQualityAt`.
+  See [soil generation and edits](world-generation-v1.md#3-soil-quality-per-block)
+  for depth, placement and persistence.
 - Ground-cover density on eligible topsoil is `round(15 × min(q, 50) / 50)`
   times the existing slope falloff. Generated chunks, distant LOD cover and
   edit regrowth share it; regrowth evaluates the current soil block at any

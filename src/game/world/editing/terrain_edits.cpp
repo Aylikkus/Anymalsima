@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "world/consts.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/structures/structure_voxels.hpp"
 
@@ -379,6 +380,30 @@ WaterSurface ColumnEdit::waterAt(int index, WaterSurface water) const {
         if (fixed > water.surfaceY) water = {fixed, 0, 0, {}, true};
     }
     return water.surfaceY > groundY[index] + 1 ? water : WaterSurface{};
+}
+
+void TerrainEdits::setSoil(TilePos pos, std::optional<int> quality) {
+    if (map->soilAt(pos) == quality) return;
+    if (pos.x < 0 || pos.z < 0 || pos.y < 0 || pos.y >= WORLD_HEIGHT_Y ||
+        (quality && (*quality < 0 || *quality > 100)))
+        throw std::invalid_argument("invalid soil edit");
+    const auto key = grass::column(pos);
+    auto next = std::make_shared<EditMap>(*map);
+    auto& old = next->soils[key];
+    auto cells =
+        old ? std::make_shared<SoilCells>(*old) : std::make_shared<SoilCells>();
+    if (quality)
+        (*cells)[grass::index(pos)] = uint8_t(*quality);
+    else
+        cells->erase(grass::index(pos));
+    if (cells->empty())
+        next->soils.erase(key);
+    else
+        old = cells;
+    map = next;
+    ++rev;
+    dirty = true;
+    changed.emit(key);
 }
 
 void TerrainEdits::setGrass(TilePos pos, std::optional<grass::Event> event) {

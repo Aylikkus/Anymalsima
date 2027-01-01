@@ -73,8 +73,8 @@ inline Patch sample(const FloraSpeciesTable& table, const World& world,
     return {best, visual, coverage, length, 1, length, coverage * length};
 }
 inline Patch at(const FloraSpeciesTable& table, const World& world, int x,
-                int y, int z, const Tile& tile, const Event* event = nullptr,
-                double day = 0) {
+                int y, int z, const Tile& tile, const Event* event, double day,
+                int q) {
     auto [soil, top] = table.soilOfBlock(tile.block_id);
     if (!soil || !tile.coverDensity() || world.regions.empty()) return {};
     FloraSite s;
@@ -89,7 +89,6 @@ inline Patch at(const FloraSpeciesTable& table, const World& world, int x,
     s.context = world.featureContext.get();
     if (event && event->block != tile.block_id) event = nullptr;
     if (event && event->state == State::Cleared) return {};
-    int q = world.soilQualityAt(x, z);
     auto patch = sample(table, world, x, z, s, q, event ? event->species : 0);
     if (!event || !patch.rule) return patch;
     const auto& g = patch.rule->recipe;

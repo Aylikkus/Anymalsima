@@ -806,6 +806,9 @@ TEST(cover_sphere_folds) {
         EQUAL(a.soilQuality(-1, z), b.soilQuality(0, reflected),
               "worker quality");
         EQUAL(a.soilQuality(-1, z), world.soilQualityAt(-1, z), "live quality");
+        EQUAL(a.naturalSoilQuality(-1, 398, z, 400),
+              world.naturalSoilQuality({0, 398, reflected}, 400),
+              "sphere folded subsoil");
         const TerrainSample flat{SEA_LEVEL_Y + 30};
         const auto here = left.soil(0, z, flat, {});
         const auto there = right.soil(0, reflected, flat, {});
@@ -847,10 +850,22 @@ TEST(dense_grass_lod) {
         for (int x = 256; x < 272; ++x) {
             int y = sampler.height(x, z);
             auto tile = column.tile(x % 16, y, z % 16);
-            auto patch = grass::at(table, world, x, y, z, tile);
+            auto patch = grass::at(table, world, x, y, z, tile, nullptr, 0,
+                                   world.soilQualityAt(x, z));
             float h = sampler.grassHeight(x, z);
             CHECK(std::abs(h - patch.coverage * patch.height) < .0001f);
             if (h <= 0) continue;
+            if (!hits) {
+                TerrainEdits ratings;
+                ratings.setSoil({x, y + 1, z}, 0);
+                SurfaceSampler upper(world, assets, nullptr,
+                                     ratings.snapshot());
+                ratings.setSoil({x, y, z}, 0);
+                SurfaceSampler lower(world, assets, nullptr,
+                                     ratings.snapshot());
+                CHECK(upper.grassHeight(x, z) == h);
+                CHECK(lower.grassHeight(x, z) == 0);
+            }
             ++hits;
             grass::Event event{grass::State::Cut,   1,
                                tile.block_id,       tile.cover,

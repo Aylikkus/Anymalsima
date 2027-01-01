@@ -1,5 +1,4 @@
 #pragma once
-
 #include <algorithm>
 #include <cstddef>
 #include <memory>
@@ -16,6 +15,7 @@
 #include "world/generation/soil_quality.hpp"
 #include "world/generation/vegetation_flags.hpp"
 #include "world/save/world_meta.hpp"
+#include "world/tile_pos.hpp"
 #include "world/world_entity.hpp"
 #include "world/world_wrap.hpp"
 
@@ -226,9 +226,7 @@ class World {
         if (!featureContext) return 1;
         return features::coverFactor(*featureContext->catalog, weights);
     }
-    // The one effective soil-quality lookup. Baseline-only columns need no
-    // save bytes; a future sparse override can be consulted here before the
-    // baseline is returned. (0-100)
+    // Generated surface potential. Does not include player edits.
     int soilQualityAt(int64_t x, int64_t z) const {
         if (isSphere()) {
             const auto cell = topology().canonicalTile(x, z).canonical;
@@ -253,9 +251,15 @@ class World {
                                       vegetationAt(x, z), double(wx),
                                       double(wz), genSettings.seed);
     }
-    // Growth multiplier of the soil-rooted plant or tree at a column.
-    double growthRateAt(int64_t x, int64_t z) const {
-        return soil_quality::growthRate(soilQualityAt(x, z));
+    // Supporting tile with original generated ground level.
+    int naturalSoilQuality(TilePos p, int surfaceY,
+                           uint32_t horizon = 0) const {
+        const auto w = wrap();
+        if (p.y == surfaceY && !horizon) return soilQualityAt(p.x, p.z);
+        p = topology().canonicalTile(p.x, p.z, p.y).canonical;
+        return soil_quality::natural(soilQualityAt(p.x, p.z), genSettings.seed,
+                                     p.x, p.y, p.z, surfaceY, w.tiles, w.depth,
+                                     isSphere(), horizon);
     }
 
     // Location& loadLocation(const RegionCoord& coord);

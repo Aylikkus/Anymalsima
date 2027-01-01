@@ -2165,7 +2165,11 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
             if (volcano.present && !volcano.crater)
                 coverSlope = std::min(coverSlope, 1.0);
             const int quality =
-                data.usesSoilQuality() ? data.soilQuality(x, z) : 50;
+                data.usesSoilQuality()
+                    ? data.naturalSoilQuality(
+                          x, terrain.surface_y, z, terrain.surface_y,
+                          floorColumn && cliff.present ? 1 : 0)
+                    : 50;
             const float density =
                 data.usesSoilQuality()
                     ? float(GroundCoverGenerator::densityFromQuality(

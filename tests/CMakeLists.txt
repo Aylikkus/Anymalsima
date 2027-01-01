@@ -511,6 +511,8 @@ set(world_cases
     soil_quality_growth_preserves_lifespan
     soil_quality_regrowth_rate
     soil_quality_generated_cover
+    soil_quality_depth_and_horizons
+    soil_quality_stacked_beds
     vegetation_flags_quality_cap_floor_and_dead_core
     vegetation_flags_mangrove_water_habitat_and_roots
     vegetation_flags_burned_area_places_sparse_ash_and_bumps

@@ -571,7 +571,14 @@ them once, then advances the world clock and reports the main-thread cost of one
 measured updates and chunk columns per side. The clock moves further per frame
 at higher game speeds, and the cost grows with the seeding cycles replayed, so
 compare runs at a fixed value. `flora_update_us_per_layer` normalises to the
-number of loaded plant layers. Manual tool; no CTest threshold.
+number of loaded plant layers.
+
+The benchmark also reports generation time and how many soil columns needed
+storage before any edits. After measuring growth it assigns 75% quality to
+the loaded surface soil, then reports the number of rated blocks, change in
+compressed save size and time for the edits and encoding. These numbers
+depend on the distribution of soil and how well the values compress.
+This manual benchmark has no CTest threshold.
 
 ## Fluid opening benchmark
 

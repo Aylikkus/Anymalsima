@@ -52,7 +52,7 @@ Keep these strings outside gettext and translation catalogs.
    | Tab | Information and actions |
    | --- | --- |
    | Performance | Frame time in ms, recent frame-time plot, FPS, loaded chunks, mesh and lighting work, LOD jobs and resident memory. |
-   | Inspect | Camera and region coordinates, walk/orbit mode, last pointed-at tile, block and piece IDs, shape, light, flora and tree state. Retain the world target when the pointer moves onto the panel. |
+   | Inspect | Camera and region coordinates, walk/orbit mode, last pointed-at tile, block and piece IDs, soil quality (percent, natural or assigned, growth multiplier), shape, light, flora and tree state. Retain the world target when the pointer moves onto the panel. |
    | Build | Select a placeable block from the loaded block registry and choose cube, slab, ramp, wall, layer or ramp infill. Show only applicable facing, thickness, elevation, ramp and target options. Arm place/remove or light placement, close F3, then preview and click through the existing validated world editor. |
    | Time & environment | Current day, time, weather, snow, ice and thermal readings. Enter a fractional duration in game hours or days and apply once. Edit the speed multiplier independently (0 pauses, 1 resumes normal speed). Validate finite, representable forward values. Reuse the clock and snow catch-up path behind `skipWeatherTime` and retain its fixture hold behavior. Budget large catch-ups across frames. |
    | World tools | Plant and harvest, walk probe and fixture-specific travel, weather overrides, ice loads and thermal controls. Expose each fixture's actions under its existing availability conditions. |

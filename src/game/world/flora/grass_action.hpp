@@ -19,20 +19,20 @@ inline uint64_t inventory(anym::items::ItemStore& store) {
 inline std::optional<ForageYield> apply(
     Action action, TilePos p, ShapedTile& target, uint8_t suitableCover,
     const FloraSpeciesTable& table, const World& world, TerrainEdits& edits,
-    double day, anym::items::ItemStore& store, uint64_t inventory) {
+    double day, anym::items::ItemStore& store, uint64_t inventory,
+    int quality) {
     auto cell = target;
     const auto snapshot = edits.snapshot();
     auto old = snapshot->grassAt(p);
     bool sow = action == Action::Sow;
     if (sow) {
         if (cell.tile.cover || !suitableCover) return {};
-        auto density =
-            soil_quality::coverDensity(world.soilQualityAt(p.x, p.z));
+        auto density = soil_quality::coverDensity(quality);
         if (!density) return {};
         cell.tile.setCover(suitableCover, density);
     }
-    auto patch =
-        at(table, world, p.x, p.y, p.z, cell.tile, sow ? nullptr : old, day);
+    auto patch = at(table, world, p.x, p.y, p.z, cell.tile, sow ? nullptr : old,
+                    day, quality);
     if (!patch.rule || !floraSupportHeight(patch.rule->site, cell, .5f, .5f))
         return {};
     const auto& g = patch.rule->recipe;
