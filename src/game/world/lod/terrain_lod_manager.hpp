@@ -61,6 +61,9 @@ class TerrainLodManager {
     void submitShadowCasters(RenderTarget& target,
                              const LightShadows::Face& face,
                              ChunkManager& chunks);
+    void setCaveLights(const LightSourceRegistry& registry) {
+        if (structures) structures->setCaveLights(registry);
+    }
     bool drawsColumn(unsigned x, unsigned z) const;
     // Inside this frame's chunk radius, whether blocks draw instead of distant
     // terrain and structure voxels: a detailed column or a slab outside the

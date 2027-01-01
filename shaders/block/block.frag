@@ -105,6 +105,10 @@ void main()
     vec3 geometric = surfaceTurnNormal(materialNormal);
     // Generated wood uses negative V and packs distances to contacting
     // edges into RGBA. Other blocks keep the normal cover/tint layout.
+    // Cave proxies use negative U with V=2. Their interpolated RGBA
+    // carries sky, block light and two chroma channels, like the atlas.
+    bool cave = u_light_chunk.w < 0.5 && v_layer >= -0.5 &&
+                v_cover.x < -0.5 && v_cover.y > 1.5;
     bool bark = v_layer >= -0.5 && v_cover.x < -0.5 && v_cover.y < -0.5;
     float edge = 255.0 * min(min(v_color0.r, v_color0.g),
                              min(v_color0.b, v_color0.a));
@@ -145,7 +149,7 @@ void main()
                        materialNormal, materialColor, materialNormalOut);
             color = materialColor;
             normal = surfaceTurnNormal(materialNormalOut);
-        } else if (!bark) {
+        } else if (!bark && !cave) {
             color *= v_color0.rgb;
         }
     }
@@ -182,6 +186,10 @@ void main()
         waterSky = surfaceWaterSky(
             phase.y, v_layer < -1.5 ? phase.y : -2.0 - v_cover.x);
         light.x = waterSky * surfaceStructureSky(v_position, geometric);
+        if (cave) {
+            light = v_color0.rg;
+            tint = surfaceLightTint(v_color0.ba);
+        }
     }
     // A slope can cover the light probe beside a shallow sheet. Borrow
     // exposure immediately above it, preserving darkness in enclosed caves.
@@ -191,10 +199,10 @@ void main()
             above *= surfaceStructureSky(v_position, geometric);
         light.x = max(light.x, above * 0.88);
     }
-    vec3 far = surfaceFarLight(v_position, normal, geometric, u_light_chunk.w);
+    vec3 far = surfaceFarLight(v_position, normal, geometric, cave ? 1.0 : u_light_chunk.w);
     // Without a volume (distant joins and structures) small lights come
     // from the coarse distant glow map.
-    if (u_light_chunk.w < 0.5) far += surfaceLodLight(v_position);
+    if (!cave && u_light_chunk.w < 0.5) far += surfaceLodLight(v_position);
     float soft = v_layer < -1.5 ? 0.78 : 0.0;
     if (u_material_soft.x >= 0.0 && v_layer >= -0.5 &&
         abs(floor(v_layer + 0.5) - u_material_soft.x) < 0.5)
@@ -288,7 +296,7 @@ void main()
                 }
             }
         } else {
-            skyExposure.y = coarse;
+            skyExposure.y = cave ? 0.0 : coarse;
         }
     }
     vec2 topSkyExposure = skyExposure;

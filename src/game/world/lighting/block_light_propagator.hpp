@@ -92,12 +92,17 @@ class BlockLightPropagator {
         }
         std::vector<LocalEmitter> emitters;
     };
+
+   public:
+    // Shared CPU flood for detailed chunks and unloaded cave faces.
     struct Emitter {
         int x = 0, y = 0, z = 0;  // cell relative to the target chunk origin
         LightEmission emission;
         std::array<float, 3> forward{0, -1, 0};
         std::array<uint8_t, 2> chroma{128, 128};
     };
+
+   private:
     static constexpr int AreaSide = 5;  // chunks; target in the middle
     using Area = std::array<std::shared_ptr<const Inputs>,
                             AreaSide * AreaSide * AreaSide>;
@@ -110,12 +115,19 @@ class BlockLightPropagator {
         std::array<SurfaceTurn, AreaSide * AreaSide * AreaSide> turn{};
         std::vector<Emitter> emitters;
     };
+
+   public:
     struct Result {
         ChunkCoord coord;
         uint64_t revision = 0;
         std::array<uint8_t, Cells> light{};
         std::unique_ptr<Chroma> chroma;
     };
+    static Result sample(
+        std::span<const Emitter> emitters,
+        const std::function<voxel_light::Cell(int, int, int)>& opacity);
+
+   private:
     struct Job {
         ChunkCoord coord;
         std::future<Result> future;

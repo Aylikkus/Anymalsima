@@ -565,8 +565,19 @@ BlockLightPropagator::Result BlockLightPropagator::compute(Input input) {
         return chunk->at(index(lx, y & 15, lz));
     };
 
+    result = sample(input.emitters, opacity);
+    result.coord = input.coord;
+    result.revision = input.revision;
+    return result;
+}
+
+BlockLightPropagator::Result BlockLightPropagator::sample(
+    std::span<const Emitter> emitters,
+    const std::function<voxel_light::Cell(int, int, int)>& opacity) {
+    Result result{};
+    if (emitters.empty()) return result;
     const bool colored =
-        std::any_of(input.emitters.begin(), input.emitters.end(),
+        std::any_of(emitters.begin(), emitters.end(),
                     [](const Emitter& e) { return !e.emission.isWhite(); });
     // Light adds up across emitters, like the per-pixel far term, so the
     // hand-over between the two never jumps.
@@ -584,7 +595,7 @@ BlockLightPropagator::Result BlockLightPropagator::compute(Input input) {
         return ((dz + R) * Side + (dy + R)) * Side + (dx + R);
     };
 
-    for (const auto& e : input.emitters) {
+    for (const auto& e : emitters) {
         const auto& emission = e.emission;
         const float limit = std::min<float>(emission.radius, float(R));
         const bool far = emission.isFar();

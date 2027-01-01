@@ -3673,6 +3673,7 @@ void GameplayState::update(Game& game, float dt) {
         snowCover->appendLooseExterior(landmarks, chunkManager->wrap(),
                                        camera.eye(), camera.viewDistance);
         terrainLod->setStructures(std::move(landmarks));
+        terrainLod->setCaveLights(*lightSources);
         terrainLod->update(camera, uiContext->getWindowSize(),
                            lightRenderer->shadows().casterDetail());
     }

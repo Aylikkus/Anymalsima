@@ -456,6 +456,32 @@ void StructureLod::scanCaves(Vec3d eye) {
     }
 }
 
+void StructureLod::setCaveLights(const LightSourceRegistry& registry) {
+    if (!world.caverns || (caveLights && lightsVersion == registry.version()))
+        return;
+    lightsVersion = registry.version();
+    auto next = std::make_shared<std::vector<LightSource>>();
+    registry.forEach(
+        [&](auto, const LightSource& light) { next->push_back(light); });
+    const auto topology = world.topology();
+    ++revision;
+    for (auto c : caveSlabs) {
+        auto found = proxies.find(c);
+        if (found == proxies.end()) continue;
+        auto near = [&](const LightSource& s) {
+            const auto p = topology.nearestPointImage(
+                s.position[0], s.position[2], c.x * 16 + 8, c.z * 16 + 8);
+            return std::abs(p.x - (c.x * 16 + 8)) <= 24 &&
+                   std::abs(p.z - (c.z * 16 + 8)) <= 24 &&
+                   std::abs(s.position[1] - (c.y * 16 + 8)) <= 24;
+        };
+        if (std::ranges::any_of(*next, near) ||
+            (caveLights && std::ranges::any_of(*caveLights, near)))
+            found->second->staleRevision = revision;
+    }
+    caveLights = std::move(next);
+}
+
 void StructureLod::edited(uint64_t column) {
     ++revision;
     const int cx = int(column >> 32), cz = int(uint32_t(column));
@@ -463,7 +489,8 @@ void StructureLod::edited(uint64_t column) {
         if (levelOf(coord) != 0) continue;
         const auto p =
             world.topology().nearestChunkImage(coord, cx, cz).unwrapped;
-        if (std::abs(p.x - cx) + std::abs(p.z - cz) <= 1)
+        if (std::max(std::abs(p.x - cx), std::abs(p.z - cz)) <=
+            (world.caverns ? 2 : 1))
             proxy->staleRevision = revision;
     }
     // Force a new selection: the slab set of this column may have changed.
@@ -718,9 +745,9 @@ std::future<ChunkMesh> StructureLod::buildMesh(
             ? 2
             : 4;
     return pool.submit_task(
-        [coord, walls, spacing, level = levelOf(coord), edits = snapshot,
-         merged = std::move(merged), mesher = mesher, source = &world,
-         definitions = &assets, shared = inputs] {
+        [coord, walls, spacing, lights = caveLights, level = levelOf(coord),
+         edits = snapshot, merged = std::move(merged), mesher = mesher,
+         source = &world, definitions = &assets, shared = inputs] {
             ANYM_PROFILE_ZONE_NAMED("Worker/Structure LOD chunk");
             SurfaceSampler ground(*source, *definitions, shared, edits);
             std::unordered_map<ChunkCoord, std::unique_ptr<Chunk>> decoded;
@@ -862,8 +889,10 @@ std::future<ChunkMesh> StructureLod::buildMesh(
                 v.u = -2.f - water.surfaceY;
             }
             if (walls)
-                caves::appendWalls(mesh, coord, *source, ground, edits.get(),
-                                   spacing);
+                caves::appendWalls(
+                    mesh, coord, *source, ground, edits.get(), spacing,
+                    lights ? std::span<const LightSource>(*lights)
+                           : std::span<const LightSource>{});
             return mesh;
         },
         BS::pr::low);

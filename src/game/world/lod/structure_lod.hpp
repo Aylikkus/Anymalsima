@@ -21,6 +21,7 @@
 #include "world/editing/terrain_edits.hpp"
 #include "world/generation/surface_sampler.hpp"
 #include "world/lighting/light_shadow_math.hpp"
+#include "world/lighting/light_sources.hpp"
 #include "world/structures/structure_voxels.hpp"
 #include "world/topology/surface_sun_uniforms.hpp"
 
@@ -51,6 +52,7 @@ class StructureLod {
 
     // A column's edit changed: it and its 4 side columns need new meshes.
     void edited(uint64_t column);
+    void setCaveLights(const LightSourceRegistry& registry);
     void setCaveRange(int detailRadius, float viewportHeight) {
         // At 60 degrees vertical FOV, keep a two-tile passage until
         // it projects to roughly eight pixels, bounded by the proxy budget.
@@ -515,6 +517,8 @@ class StructureLod {
     ChunkCoord scanCentre{UINT_MAX, 0, 0};
     std::vector<ChunkCoord> pendingColumns;
     int caveRadius = 9;
+    uint64_t lightsVersion = 0;
+    std::shared_ptr<const std::vector<LightSource>> caveLights;
     std::unordered_map<ChunkCoord, std::unique_ptr<Proxy>> proxies;
     // Proxies that left the plan (a level change), drawn until their
     // replacements are ready. Not counted against the budgets, so they never

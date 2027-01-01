@@ -1422,6 +1422,7 @@ int main(int argc, char** argv) {
                 lod.setStructures(trees.landmarkVoxels(0));
                 const double landmarkMs = since(lodStageStart);
                 const auto updateStart = SmokeClock::now();
+                lod.setCaveLights(registry);
                 lod.update(camera, {1280, 720},
                            lightRenderer.shadows().casterDetail());
                 const double lodUpdateMs = since(updateStart);
