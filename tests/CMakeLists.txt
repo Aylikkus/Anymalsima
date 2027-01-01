@@ -20,6 +20,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landforms.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landform_conflicts.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landmark_topology.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/caves/cave_plan.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/natural_shape.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/lava_flow.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/reservoirs.cpp
@@ -160,6 +161,7 @@ add_executable(world_logic_tests
     unit/game/world/generation_tests.cpp
     unit/game/world/landform_tests.cpp
     unit/game/world/landmark_topology_tests.cpp
+    unit/game/world/cavern_plan_tests.cpp
     unit/game/world/hydrology_tests.cpp
     unit/game/world/liquid_cadence_tests.cpp
     unit/game/world/soil_tests.cpp
@@ -1105,6 +1107,21 @@ foreach(case terrain_caps_repeatability terrain_shared_edges_corners
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;terrain" TIMEOUT 15)
+    if(ANYMALSIMA_TEST_SANITIZERS)
+        set_tests_properties(game.world.${case} PROPERTIES
+            ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+    endif()
+endforeach()
+
+# Cavern planning (docs/handoff/caverns.md step 3).
+foreach(case cavern_plan_density_field_and_seed_stream
+             cavern_region_candidates_depth_ranges_and_ids
+             cavern_connections_have_one_owner_across_seams
+             cavern_chunk_query_skips_slabs_and_is_worker_independent
+             cavern_fixed_seed_statistics_and_examples)
+    add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.world.${case} PROPERTIES
+        LABELS "unit;gameplay;world;caverns" TIMEOUT 30)
     if(ANYMALSIMA_TEST_SANITIZERS)
         set_tests_properties(game.world.${case} PROPERTIES
             ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")

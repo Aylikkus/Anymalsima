@@ -93,6 +93,37 @@ worker counts. Record cave-bearing region share, entrances per land area and
 depth distribution on fixed seeds. Keep examples of both clusters and empty
 regions for tuning.
 
+The planner lives in `world/generation/caves/cave_plan.*`. A dedicated splitmix
+stream derived from the master seed feeds the density field, layout,
+entrance and connection salts separately from `WorldGenSettings`' terrain
+seeds. Density is a two-scale fBm field in [0,1] evaluated through
+`SurfaceField`, so Torus periods repeat and Sphere values are continuous across
+wraps and face edges. Each canonical region lazily derives up to four chamber
+candidates, two junctions and one dry hillside entrance with packed stable IDs,
+Y bounds clamped to `MinCarveY` (16) through the roof/surface, and no stored
+state. Cross-region connections scan the nearby 5x5 owners, pick the nearest
+partner each way, are owned by the lexicographically smaller canonical region
+and use the topology's nearest point image for their wrapped distance and
+direction. Chunk queries enumerate nearby owners even when the requested region
+has no local candidates, intersect candidate/connection bounds through nearest
+images and return only elements whose depth range overlaps the requested slab.
+`worldCaveTerrain` is the macro region adapter for planning against a generated
+map; step 4 can supply an exact terrain/hydrology callback and wet/protected
+filters without changing the planner.
+
+`cavern_plan_tests.cpp` covers both shapes with fixed seeds: seam continuity,
+dedicated seed streams, candidate depth/roof invariants and unique IDs,
+one-owner connections across both seams, chunks in empty regions receiving
+crossing owners, slab skipping, reversed traversal and 1/2/4/8 worker queries.
+The 96x96 macro-height seed sweep records: Torus seed 42 has 37.7% cave-bearing
+regions, 0.088 entrances per land region, depth P10/P50/P90 = 50/183/338,
+cluster `(8,2)` with 7 nodes and empty `(8,0)`; Torus seed 20261212 has 36.1%,
+0.092, 43/162/332, cluster `(39,0)` and empty `(0,0)`; Sphere seed 42 has
+17.8%, 0.050, 54/196/347, cluster `(89,9)` and empty `(0,0)`; Sphere seed
+20261212 has 19.0%, 0.048, 46/172/332, cluster `(91,5)` and empty `(2,0)`.
+Those ratios are tuning baselines; no save sections or generator-version bump
+are needed until carving exists.
+
 ## 4. Shape passages, chambers and deep entrances
 
 Build one sampler that answers which solid cells to remove. Return multiple

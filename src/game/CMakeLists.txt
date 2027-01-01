@@ -41,6 +41,7 @@ add_library(game
     world/generation/landforms.cpp
     world/generation/landform_conflicts.cpp
     world/generation/landmark_topology.cpp
+    world/generation/caves/cave_plan.cpp
     world/generation/natural_shape.cpp
     world/hydrology/lava_flow.cpp
     world/hydrology/reservoirs.cpp

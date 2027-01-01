@@ -81,6 +81,9 @@ project tests.
 - Neighbor arrival, unknown upper slabs, source unload/reload, replacement at the
   same coordinates, stale results, worker/load order, and pending-work teardown.
 - Default and explicit block opacity deserialization.
+- Cavern planning on Torus and Sphere: dedicated density seeding, seam-aware
+  candidate bounds and IDs, single-owner cross-region connections, empty-region
+  owner queries, slab skipping, and order/worker-count independence.
 
 ## Lighting contract and fixtures
 

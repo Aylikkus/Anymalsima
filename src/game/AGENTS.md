@@ -186,8 +186,18 @@ Saved maps drop the retired floodplain and mangrove feature bits on read.
 Mangrove trees still use their habitat rules. The small-atlas, relief and cliff
 fingerprints were rebased as their slices landed. The ravine and dry-cluster
 slices have their own fixtures.
-The runtime
-`Reservoirs` ledger is created for a sphere and now has the full generated
+
+Cavern planning (`world/generation/caves/cave_plan.*`) derives a continuous
+world-seed cave density field, lazy per-region chamber/junction/entrance
+candidates and single-owner cross-region connections before any voxel is
+carved. All coordinates stay canonical, queries use the topology's nearest
+images and owner enumeration, and slab queries return nothing outside a
+candidate's depth bounds. The planner stores no world-sized or saved state;
+its terrain callback is pure and thread-safe, and `worldCaveTerrain` is the
+macro region adapter until step 4 supplies the exact terrain sampler.
+
+The runtime `Reservoirs` ledger is created for a sphere and now has the full
+generated
 reach/basin budget alongside its
 topology-aware local cells, rain, meltwater and phase state. Placed items,
 loose drops and falling payloads use the oriented topology images described
