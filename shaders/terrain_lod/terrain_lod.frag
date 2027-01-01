@@ -1,4 +1,4 @@
-$input v_position, v_normal, v_layer, v_color0, v_cover, v_patch, v_surface_sun
+$input v_position, v_normal, v_layer, v_color0, v_cover, v_patch, v_surface_sun, v_canopy
 
 #include <bgfx_shader.sh>
 SAMPLER2DARRAY(u_texture_array, 0);
@@ -27,6 +27,9 @@ uniform vec4 u_lod_cover;  // x = cover texels per side
 // point: u_world_eye only carries the eye phase, which would shift this
 // window by up to 128 tiles (eight chunks) as the camera moves.
 uniform vec4 u_detail_origin;
+// Far grass canopy palette (w = 1 when dense grass is configured).
+uniform vec4 u_grass_canopy;
+uniform vec4 u_grass_tip;
 #include "../world_surface.sh"
 
 struct CoverSample {
@@ -181,6 +184,36 @@ void main()
                                   materialSurface);
                 surface = surfaceTurnNormal(materialSurface);
             }
+        }
+        // Continuous LOD grass canopy: a standing grass layer is represented
+        // by the raised terrain surface plus this low-detail grass mottling,
+        // so it follows hills and never leaves floating cards. Keep the
+        // painted ground hue and brightness (the detailed far grass converges
+        // to the cover tint) and only pull it toward the grass palette with
+        // broad light/dark tufts.
+        if (top && v_canopy.x > 0.002 && u_grass_canopy.w > 0.5) {
+            const float cell = 14.0 / 128.0;
+            vec2 gx = phase.xz;
+            float broad = surfaceCoverNoise(gx * cell);
+            float mid = surfaceCoverNoise(gx * (2.0 * cell));
+            float fine = surfaceCoverNoise(gx * (8.0 * cell));
+            float detail =
+                1.0 - smoothstep(60.0, 360.0, length(v_position));
+            float blades = mix(0.5, fine * 0.65 + mid * 0.35, detail);
+            float luma = max(dot(color, vec3(0.3, 0.59, 0.11)), 0.02);
+            float paletteLuma = max(
+                dot(u_grass_canopy.rgb, vec3(0.3, 0.59, 0.11)), 0.05);
+            vec3 tinted = u_grass_canopy.rgb * (luma / paletteLuma);
+            vec3 grass = mix(color, tinted, 0.30);
+            float tuft = 0.80 + 0.34 * broad + 0.18 * (blades - 0.5) +
+                         0.10 * (mid - 0.5);
+            grass *= clamp(tuft, 0.62, 1.22);
+            float tips = smoothstep(0.58, 0.9, mid * 0.55 + fine * 0.45) *
+                         detail;
+            grass = mix(grass, grass * 1.18 + u_grass_tip.rgb * 0.035,
+                        tips * 0.5);
+            float amount = clamp(v_canopy.x * 0.82, 0.0, 1.0);
+            color = mix(color, grass, amount);
         }
     }
     // Without a light volume, approximate the ocean's skylight attenuation.

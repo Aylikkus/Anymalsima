@@ -17,22 +17,11 @@ inline FloraMesh mesh(const IAssets& assets, uint32_t key) {
     Tile soil{};
     soil.block_id = 1;
     FloraMesh out;
-    // Bands 0-2 are the detailed near/intermediate field. Band 3 is the
-    // far-field standing canopy: its mesh is scaled to the clump cell by
-    // i_data0.w (grass.vert), and bits 27-29 pick the density/width variant
-    // for that cell size.
-    const int band = int((key >> 24) & 7);
-    const bool farBand = band >= 3;
-    const int farVariant = int((key >> 27) & 7);
-    constexpr int FarCounts[8] = {10, 9, 8, 7, 6, 5, 4, 4};
-    constexpr float FarWidths[8] = {.12f, .115f, .11f, .105f,
-                                    .10f, .06f,  .05f, .045f};
-    const int variant = std::min(farVariant, 7);
-    const int count = farBand ? FarCounts[variant]
-                              : std::max(1, int(g.blades) / (band == 0   ? 1
-                                                             : band == 1 ? 4
-                                                                         : 16));
-    const int segments = farBand ? 1 : 3 - band;
+    const int band = (key >> 24) & 3;
+    const int count = std::max(1, int(g.blades) / (band == 0   ? 1
+                                                   : band == 1 ? 4
+                                                               : 16));
+    const int segments = 3 - band;
     for (int i = 0; i < count; ++i) {
         auto roll = [&](int salt) {
             return float(SoilGenerator::unit(i, (key >> 8) & 255, salt));
@@ -43,13 +32,10 @@ inline FloraMesh mesh(const IAssets& assets, uint32_t key) {
         float length = .78f + .22f * roll(93);
         for (int j = 0; j <= segments; ++j) {
             float t = float(j) / segments;
-            const float width =
-                farBand
-                    ? FarWidths[variant] * (.8f + .4f * roll(32)) *
-                          (1 - .3f * t)
-                    : (band == 2 ? .42f : g.width * (band == 1 ? 2.2f : 1.f)) *
-                          (.38f + .26f * roll(32)) *
-                          (1 - (band == 2 ? .28f : g.taper) * t);
+            float width =
+                (band == 2 ? .42f : g.width * (band == 1 ? 2.2f : 1.f)) *
+                (.38f + .26f * roll(32)) *
+                (1 - (band == 2 ? .28f : g.taper) * t);
             float shade =
                 std::lerp(g.rootShade, 1.f, t) * (.86f + .14f * roll(64));
             auto channel = [&](float base, float tip) {
@@ -62,9 +48,8 @@ inline FloraMesh mesh(const IAssets& assets, uint32_t key) {
             for (float side : {0.f, 1.f})
                 out.vertices.push_back(
                     {x - .5f, *root, z - .5f, std::cos(a), length, std::sin(a),
-                     side, 1 - t,
-                     band == 2 || farBand ? float(mat.id - 1) : -1.f, t, width,
-                     g.lean, g.bend, (i + .5f) / count, color.packed(),
+                     side, 1 - t, band == 2 ? float(mat.id - 1) : -1.f, t,
+                     width, g.lean, g.bend, (i + .5f) / count, color.packed(),
                      Color3{mat.translucency, g.wind * .5f, g.contact}
                          .packed()});
             if (j)

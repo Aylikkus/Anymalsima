@@ -130,9 +130,6 @@ void main()
     // reflectance and upward lighting before the last silhouettes fade.
     // Use projected size so the transition also looks gradual at eye level.
     float canopy = 1.0 - smoothstep(0.02, 0.16, 1.0 / max(distanceToEye, 1.0));
-    // The far standing-grass LOD keeps its blade palette at distance so it
-    // still forms a visible grassy landscape rather than flat ground tint.
-    if (v_params.w < 0.5) canopy *= 0.35;
     color = mix(blade, ground * 0.76, canopy * 0.94);
     vec3 normal = normalize(mix(v_normal, vec3(0.0, 1.0, 0.0), canopy));
 #else

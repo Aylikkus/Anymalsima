@@ -17,7 +17,6 @@
 
 class GroundedProbe;
 class SkyHeightMap;
-class TerrainLodManager;
 
 // Main-thread GPU side of plants (docs/handoff/flora.md, sections 5 and 6).
 //
@@ -68,8 +67,6 @@ class FloraRenderer {
     }
 
     void setGrassEdits(const TerrainEdits* e) { grassEdits = e; }
-    // Far-field standing grass clumps are read from the terrain LOD patches.
-    void setTerrainLod(const TerrainLodManager* lod) { terrainLod = lod; }
     void setGrassQuality(int level) {
         const int quality = std::clamp(level, 0, 2);
         grassScale = quality * .125f + .75f;
@@ -78,7 +75,6 @@ class FloraRenderer {
         const int keep =
             std::max(0, TerrainLod::Qualities[quality].chunkRadius - 1);
         grassReach = std::max(1.f, float(keep * Chunk::SIZE_X) - 2.f);
-        grassLodDistance = TerrainLod::Qualities[quality].grassLodDistance;
     }
     // Skip chunks the terrain renderer is not drawing (distant LOD proxy).
     void setChunkDrawn(std::function<bool(const ChunkCoord&)> drawn) {
@@ -160,8 +156,6 @@ class FloraRenderer {
     double grassDay = 0;
     float grassScale = 1;
     float grassReach = 118;
-    float grassLodDistance = TerrainLod::Qualities[0].grassLodDistance;
-    const TerrainLodManager* terrainLod = nullptr;
     std::function<bool(const ChunkCoord&)> chunkDrawn;
     size_t uploaded = 0, triangles = 0;
     size_t drawn = 0, billboardsDrawn = 0, calls = 0;

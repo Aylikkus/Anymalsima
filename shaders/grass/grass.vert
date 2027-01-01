@@ -48,8 +48,7 @@ void main()
     vec2 across = vec2(root.z, -root.x) / max(length(root.xz), 0.001);
     float facing = dot(across, axis);
     vec2 ribbon = axis * 0.58 + across * (facing < 0.0 ? -0.54 : 0.54);
-    rel.xz += h * t * bend
-        + ribbon * (2.0 * a_texcoord0.x - 1.0) * a_texcoord1.x * i_data0.w;
+    rel.xz += h * t * bend + ribbon * (2.0 * a_texcoord0.x - 1.0) * a_texcoord1.x;
     rel.y += h * t * sqrt(max(0.05, 1.0 - dot(bend, bend)));
     gl_Position = mul(u_viewProj, vec4(rel, 1.0));
     v_position = rel;
@@ -64,9 +63,7 @@ void main()
         sun = sphereSunForSignedPoint(sun, (rel + u_world_eye.xyz).xz,
                                       u_sphere_sun.x);
     v_uv = a_texcoord0;
-    // x = translucency/width? (grass shading), w = 1 near, 0 for the far
-    // standing canopy (scaled clump cell), which keeps more blade colour.
-    v_params = vec4(a_color1.x, 0.015, 0.07, i_data0.w > 1.5 ? 0.0 : 1.0);
+    v_params = vec4(a_color1.x, 0.015, 0.07, 1.0);
     float wave = 0.5 + 0.5 * sin(phase * 2.0 + u_foliage.x * 1.7);
     float sweep = 0.5 + 0.5 * sin(phase + 1.2 * sin(phase * 2.0) + u_foliage.x * 0.8);
     v_color0 = vec4(a_color0.rgb * (0.96 + 0.17 * t + 0.09 * wave + 0.13 * sweep), 1.0);

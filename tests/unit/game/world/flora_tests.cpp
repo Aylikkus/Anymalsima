@@ -1229,16 +1229,6 @@ TEST(dense_grass_mesh) {
                   v.y < 1);
         }
     }
-    // Far-field standing grass bands are broad, low-detail cards; their
-    // width is a fraction of the clump cell (scaled in grass.vert).
-    for (unsigned far = 0; far < 8; ++far) {
-        auto mesh = grass::mesh(
-            assets, grass::MeshFlag | (1u << 16) | (3u << 24) | (far << 27));
-        CHECK(!mesh.empty());
-        CHECK(mesh.vertices.front().translucency > 0 &&
-              mesh.vertices.front().translucency < .2f);
-        CHECK(mesh.indices.size() < near.indices.size());
-    }
 }
 
 #include "world/save/terrain_edits_codec.hpp"

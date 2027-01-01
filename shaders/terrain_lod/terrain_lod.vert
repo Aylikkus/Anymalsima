@@ -1,5 +1,5 @@
 $input a_position, a_normal, a_tangent, a_texcoord0, a_texcoord1, a_color0
-$output v_position, v_normal, v_layer, v_color0, v_cover, v_patch, v_surface_sun
+$output v_position, v_normal, v_layer, v_color0, v_cover, v_patch, v_surface_sun, v_canopy
 
 #include <bgfx_shader.sh>
 #include "../river_wave.sh"
@@ -35,6 +35,7 @@ void main()
     vec3 vertex = a_position;
     v_position = mul(u_model[0], vec4(a_position, 1.0)).xyz;
     v_patch = a_position.xz;
+    v_canopy = vec3_splat(0.0);
     if (a_texcoord1 < -2.5 && a_texcoord1 > -3.5)
         vertex.y += riverOffset(v_position, v_position.xz + u_world_eye.xz, a_texcoord0);
     v_position.y += vertex.y - a_position.y;
@@ -44,6 +45,10 @@ void main()
         float distanceFade = 1.0 - smoothstep(u_canopy_range.x, u_canopy_range.y, length(v_position));
         float canopy = canopyLift(v_position.xz);
         vertex.y += canopy * a_tangent.z * distanceFade * (1.0 + 0.045 * gust);
+        // Far canopy shading amount: only dense grass has tangent.z > 0.
+        float grassAmount = smoothstep(0.02, 0.45, a_tangent.z);
+        v_canopy = vec3(canopy * distanceFade * grassAmount,
+                        a_tangent.z, 0.0);
     }
     gl_Position = mul(u_modelViewProj, vec4(vertex, 1.0));
     v_normal = a_normal;

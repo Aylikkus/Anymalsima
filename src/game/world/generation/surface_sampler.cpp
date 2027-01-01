@@ -323,17 +323,16 @@ const ColumnEdit* SurfaceSampler::editAt(int x, int z) {
     return lastEdit;
 }
 
-bool SurfaceSampler::grassSite(int x, int z, grass::Patch& outPatch,
-                               int& surfaceY, Tile& outTile, float& support) {
+float SurfaceSampler::grassHeight(int x, int z) {
     canonicalColumn(x, z);
     if (!grassRules) grassRules = std::make_shared<FloraSpeciesTable>(assets);
-    if (grassRules->grass().empty()) return false;
+    if (grassRules->grass().empty()) return 0;
     const auto c = column(x, z);
     if (c.surfaceY < 0 || c.snowTop || c.glacier || c.water.wet() ||
         c.roofUnderY >= 0)
-        return false;
+        return 0;
     const auto* event = edits ? edits->grassAt({x, c.surfaceY, z}) : nullptr;
-    if (event && event->state == grass::State::Cleared) return false;
+    if (event && event->state == grass::State::Cleared) return 0;
     Tile tile{};
     if (c.soil.count) tile.block_id = c.soil.layers[0].block_id;
     tile.setCover(c.soil.cover, c.soil.coverDensity);
@@ -342,7 +341,7 @@ bool SurfaceSampler::grassSite(int x, int z, grass::Patch& outPatch,
         if (!event && (tile.block_id != edit->groundBlock[i] ||
                        generatedColumn(x, z).surfaceY != c.surfaceY ||
                        generatedColumn(x, z).groundShape != c.groundShape))
-            return false;
+            return 0;
         tile.block_id = edit->groundBlock[i];
         for (const auto& [slab, blob] : edit->structure) {
             if ((slab + 1) * 16 <= c.surfaceY + 1 || !blob) continue;
@@ -353,7 +352,7 @@ bool SurfaceSampler::grassSite(int x, int z, grass::Patch& outPatch,
                 chunk_codec::decode(*blob, *chunk);
             }
             for (int y = std::max(0, c.surfaceY + 1 - slab * 16); y < 16; ++y)
-                if (chunk->tiles[z % 16][y][x % 16].isSolid()) return false;
+                if (chunk->tiles[z % 16][y][x % 16].isSolid()) return 0;
         }
     }
     if (event && event->block == tile.block_id) {
@@ -369,7 +368,7 @@ bool SurfaceSampler::grassSite(int x, int z, grass::Patch& outPatch,
                                                  world.growthRateAt(x, z) /
                                                  std::max(duration, .01),
                                              0., 1.);
-            if (growth < 0.05) return false;
+            if (growth < 0.05) return 0;
             density =
                 uint8_t(std::clamp(int(std::lround(event->density * growth)), 1,
                                    int(event->density)));
@@ -378,51 +377,10 @@ bool SurfaceSampler::grassSite(int x, int z, grass::Patch& outPatch,
     }
     auto patch = grass::at(*grassRules, world, x, c.surfaceY, z, tile, event,
                            edits ? edits->grassDay : 0);
-    if (!patch.rule) return false;
-    const auto cellSupport =
-        floraSupportHeight(patch.rule->site, {tile, c.groundShape}, .5f, .5f);
-    if (!cellSupport) return false;
-    outPatch = patch;
-    surfaceY = c.surfaceY;
-    outTile = tile;
-    support = *cellSupport;
-    return true;
-}
-
-float SurfaceSampler::grassHeight(int x, int z) {
-    grass::Patch patch;
-    int surfaceY = 0;
-    Tile tile{};
-    float support = 0;
-    if (!grassSite(x, z, patch, surfaceY, tile, support)) return 0;
+    if (!patch.rule ||
+        !floraSupportHeight(patch.rule->site, {tile, c.groundShape}, .5f, .5f))
+        return 0;
     return patch.height * patch.coverage;
-}
-
-GrassCanopySample SurfaceSampler::grassCanopy(int x, int z) {
-    GrassCanopySample out;
-    grass::Patch patch;
-    int surfaceY = 0;
-    Tile tile{};
-    float support = 0;
-    if (!grassSite(x, z, patch, surfaceY, tile, support)) return out;
-    out.height = patch.height;
-    out.coverage = patch.coverage;
-    out.baseY = float(surfaceY) + support - 1.f;
-    out.seed = patch.seed;
-    out.species = patch.rule->site.id;
-    Color3 ground{0.40f, 0.32f, 0.22f};
-    if (tile.cover && assets.hasStorage<GroundCover>()) {
-        const auto& covers = assets.getStorage<GroundCover>();
-        if (tile.cover <= covers.items.size()) {
-            canonicalColumn(x, z);
-            const auto [humidity, temp] = ground_cover_climate::at(world, x, z);
-            ground = covers.get(tile.cover).tint_gradient.at(humidity, temp);
-        }
-    }
-    out.r = ground.r;
-    out.g = ground.g;
-    out.b = ground.b;
-    return out;
 }
 
 CoverTexel SurfaceSampler::cover(int x, int z) {

@@ -13,7 +13,6 @@
 #include "world/generation/ground_cover_climate.hpp"
 #include "world/grounded_probe.hpp"
 #include "world/lod/region_visibility.hpp"
-#include "world/lod/terrain_lod_manager.hpp"
 
 namespace {
 // Plant meshes built per frame, and chunk instance caches rebuilt per frame.
@@ -495,8 +494,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     }
     const float ends[] = {std::min(18 * grassScale, grassReach),
                           std::min(50 * grassScale, grassReach),
-                          std::min(120 * grassScale, grassReach),
-                          grassLodDistance};
+                          std::min(120 * grassScale, grassReach)};
     struct DrawImage {
         double ox, oz, signX, signZ;
         bool rotate;
@@ -620,73 +618,6 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             }
         }
     }
-    // Far-field standing grass: clumps sampled on the terrain LOD patches.
-    // They use the grass program's band-3 mesh, scaled to the clump cell,
-    // fading in over the detailed blades' fade-out and out at the preset's
-    // grassLodDistance.
-    std::vector<Plant> farPlants;
-    if (terrainLod && !chunks.floraSpecies().grass().empty()) {
-        const float fadeIn = ends[2];
-        const float fadeOut = grassLodDistance;
-        const float fadeInCut = .8f * fadeIn;
-        terrainLod->forEachDrawnGrass(
-            [&](const TerrainLod::Patch& patch,
-                const std::vector<TerrainLod::GrassClump>& clumps,
-                double imageX, double imageZ, bool rotate) {
-                const float scale =
-                    float(std::min(patch.size(), patch.zExtent())) /
-                    float(TerrainLod::GrassCells);
-                if (scale <= 0) return;
-                const int farVariant = scale <= 4.f     ? 0
-                                       : scale <= 8.f   ? 1
-                                       : scale <= 16.f  ? 2
-                                       : scale <= 32.f  ? 3
-                                       : scale <= 64.f  ? 4
-                                       : scale <= 128.f ? 5
-                                                        : 6;
-                const double sizeX = patch.size(), sizeZ = patch.zExtent();
-                for (const auto& c : clumps) {
-                    const double lx = rotate ? sizeX - c.x : c.x;
-                    const double lz = rotate ? sizeZ - c.z : c.z;
-                    const double wx = imageX + lx, wz = imageZ + lz;
-                    const double dx = wx - ex, dy = c.y - ey, dz = wz - ez;
-                    const double d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 > double(fadeOut) * fadeOut ||
-                        d2 < double(fadeInCut) * fadeInCut)
-                        continue;
-                    const float half = scale * .5f;
-                    if (!frustum.intersects(
-                            AABB{float(dx - half), float(dy), float(dz - half),
-                                 float(dx + half), float(dy + 1.f + c.height),
-                                 float(dz + half)}))
-                        continue;
-                    const auto sky = foliage_light::coarseSample(
-                        chunks, skyMap, wx, c.y + 1.f + c.height * .5f, wz);
-                    Plant plant{};
-                    plant.mesh = grass::MeshFlag | (uint32_t(c.species) << 16) |
-                                 (uint32_t(c.variant) << 8) | (3u << 24) |
-                                 (uint32_t(farVariant) << 27);
-                    plant.x = wx;
-                    plant.y = c.y;
-                    plant.z = wz;
-                    plant.fade = fadeOut;
-                    const float block =
-                        foliage_light::pack(0, 0, foliage_light::White);
-                    const float data[12] = {
-                        scale,       c.height,
-                        c.coverage,  float(c.seed) / 65536.f,
-                        sky.diffuse, c.r,
-                        c.g,         c.b,
-                        0,           sky.direct,
-                        block,       fadeOut};
-                    std::copy(std::begin(data), std::end(data), plant.data);
-                    plant.diffuse = sky.diffuse;
-                    farPlants.push_back(plant);
-                }
-            });
-        for (const auto& plant : farPlants)
-            groups[plant.mesh].push_back({&plant, 1, 0, 1, 0, false});
-    }
     std::vector<ShaderProperty*> base{&albedo, &normals, &eyeUniform, &params,
                                       &water};
     lights.appendUniforms(base, LightRenderer::Program::Block);
@@ -718,7 +649,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             // A rotated image turns instanced yaw (data[0] lands at v[3]).
             if (grassDraw) {
                 if (in.rotate) v[3] = -1;
-                const int band = int((key >> 24) & 7);
+                const int band = (key >> 24) & 3;
                 v[14] = ends[band];
                 v[15] = band ? ends[band - 1] : 0;
                 uploaded += stride;

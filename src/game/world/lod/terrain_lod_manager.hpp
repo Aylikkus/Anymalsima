@@ -95,13 +95,6 @@ class TerrainLodManager {
     // nothing this frame (neither a proxy nor their real chunk).
     size_t structureGaps(const ChunkManager& chunks, const Camera& camera,
                          float radius) const;
-    // Calls fn for every drawn patch image with its far-field grass clumps:
-    // (patch, clumps, signed image origin X/Z, Rotate180 image). Used by
-    // FloraRenderer to draw standing grass out to the quality grass range.
-    void forEachDrawnGrass(
-        const std::function<void(const TerrainLod::Patch&,
-                                 const std::vector<TerrainLod::GrassClump>&,
-                                 double, double, bool)>& fn) const;
     size_t patchCount() const { return drawn.size(); }
     size_t jobCount() const { return jobs.size(); }
     float visibleDistance() const { return selectionRange; }
@@ -139,7 +132,6 @@ class TerrainLodManager {
         // The vertex pass evaluates the local spherical sun from it.
         ShaderProperty sunFrame;
         std::optional<TerrainLod::Mesh> cpu;
-        std::vector<TerrainLod::GrassClump> grass;
         std::vector<TerrainLod::ColumnBands> bands;
         AABB bounds{};
         size_t bytes = 0, waterBytes = 0;
@@ -302,8 +294,8 @@ class TerrainLodManager {
     bgfx::TextureHandle detailMap = BGFX_INVALID_HANDLE;
     // Linear-filtered signed distance to the detailed region, 0.5 = edge.
     bgfx::TextureHandle canopyMap = BGFX_INVALID_HANDLE;
-    ShaderProperty detailUniform, canopyUniform, canopyFade, detailOrigin,
-        textureArray, fogUniform;
+    ShaderProperty detailUniform, canopyUniform, canopyFade, grassCanopyColor,
+        grassCanopyTip, detailOrigin, textureArray, fogUniform;
     // Oriented sphere image frames for patch and join draws (step 6).
     ImageFrameUniforms imageFrames;
     SurfaceSunUniforms surfaceSuns;

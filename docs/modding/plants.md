@@ -572,7 +572,7 @@ the working example. Replace it in place to try the following settings.
 ```
 
 The table lists parser defaults. The shipped recipe above overrides several
-values for a taller, denser field. The optional fields go inside `grass`. Distances are in metres. The distant standing-grass LOD samples the same recipe through `SurfaceSampler::grassCanopy` (8x8 clumps per terrain LOD patch) and draws broad low-detail blade fans out to the preset range, so no separate LOD recipe is needed.
+values for a taller, denser field. The optional fields go inside `grass`. Distances are in metres. The distant grass canopy uses the first dense-grass recipe's material palette and `tip` colour automatically, so no separate LOD recipe is needed.
 Normal placement checks use soil, climate, vegetation, slope and required
 ground cover. The existing cover density includes vegetation and terrain
 effects. A planted patch uses the cover appropriate to its soil and climate.

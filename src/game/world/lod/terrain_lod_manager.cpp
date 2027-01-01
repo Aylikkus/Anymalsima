@@ -9,6 +9,8 @@
 #include <string_view>
 
 #include "core/profiling.hpp"
+#include "items/flora.hpp"
+#include "items/foliage_material.hpp"
 #include "world/lighting/light_volume_manager.hpp"
 
 namespace {
@@ -114,6 +116,27 @@ TerrainLodManager::TerrainLodManager(const World& world, IAssets& assets,
     canopyUniform.initTexture("u_canopy_map", 10, canopyMap);
     canopyFade.initVec4("u_canopy_range", {quality.grassLodDistance * 0.75f,
                                            quality.grassLodDistance, 0, 0});
+    // Average grass palette for the far canopy shading on LOD terrain.
+    Color3 grassBase{.30f, .48f, .22f}, grassTip{.80f, .91f, .45f};
+    float grassStrength = 0;
+    if (assets.hasStorage<Flora>() && assets.hasStorage<FoliageMaterial>()) {
+        const auto& flora = assets.getStorage<Flora>();
+        const auto& materials = assets.getStorage<FoliageMaterial>();
+        for (const auto& f : flora.items) {
+            if (!f.grass) continue;
+            if (const auto it = materials.indexByName.find(f.grass->material);
+                it != materials.indexByName.end()) {
+                grassBase = materials.items[it->second].palette.base;
+                grassTip = f.grass->tip;
+                grassStrength = 1;
+            }
+            break;
+        }
+    }
+    grassCanopyColor.initVec4("u_grass_canopy", {grassBase.r, grassBase.g,
+                                                 grassBase.b, grassStrength});
+    grassCanopyTip.initVec4("u_grass_tip",
+                            {grassTip.r, grassTip.g, grassTip.b, 0});
     shadowDetail.initTexture("u_detail_map", 0, detailMap);
     detailOrigin.initVec4("u_detail_origin",
                           {0, 0, DetailSize * 16, CanopyFadeTiles});
@@ -778,7 +801,6 @@ void TerrainLodManager::upload(IRenderer& renderer) {
         for (auto victim : *victims) erase(victim);
         fresh->bounds = cpu.bounds;
         fresh->waterBounds = cpu.water.bounds;
-        fresh->grass = cpu.grass;
         fresh->bands = cpu.bands;
         fresh->bytes = bytes;
         fresh->drawable = true;
@@ -916,7 +938,6 @@ void TerrainLodManager::uploadReplacements(IRenderer& renderer) {
             if (!createGpu(*fresh, p, cpu, renderer)) return;
             fresh->bounds = cpu.bounds;
             fresh->waterBounds = cpu.water.bounds;
-            fresh->grass = cpu.grass;
             fresh->bands = cpu.bands;
             fresh->bytes = cpu.bytes();
             fresh->drawable = true;
@@ -1688,33 +1709,6 @@ uint8_t TerrainLodManager::surfaceFill(TilePos pos, const Tile& tile) {
     return cell.surfaceFill(pos.x + .5f, pos.z + .5f, flowSeconds);
 }
 
-void TerrainLodManager::forEachDrawnGrass(
-    const std::function<void(const TerrainLod::Patch&,
-                             const std::vector<TerrainLod::GrassClump>&, double,
-                             double, bool)>& fn) const {
-    if (drawn.empty()) return;
-    const SurfaceTopology topology =
-        world.isSphere() ? world.topology() : SurfaceTopology{};
-    for (const auto& p : drawn) {
-        const auto it = entries.find(p);
-        if (it == entries.end() || it->second->grass.empty()) continue;
-        if (!world.isSphere()) {
-            fn(p, it->second->grass,
-               p.x + patchShift(p, selectionEye.x, periodX),
-               p.z + patchShiftZ(p, selectionEye.z, periodZ), false);
-            continue;
-        }
-        const auto images = topology.patchImages(
-            p.x, p.z, p.size(), selectionEye.x - selectionRange - p.size(),
-            selectionEye.z - selectionRange - p.size(),
-            selectionEye.x + selectionRange + p.size(),
-            selectionEye.z + selectionRange + p.size());
-        for (const auto& image : images)
-            fn(p, it->second->grass, double(image.unwrappedX),
-               double(image.unwrappedZ), image.turn == SurfaceTurn::Rotate180);
-    }
-}
-
 void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                                ChunkManager& chunks, const Camera& camera,
                                Vec2 viewport, LightVolumeManager* lightVolumes,
@@ -1892,6 +1886,8 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                                               &detailUniform,
                                               &canopyUniform,
                                               &canopyFade,
+                                              &grassCanopyColor,
+                                              &grassCanopyTip,
                                               &detailOrigin,
                                               &fogUniform,
                                               &patchNormals,

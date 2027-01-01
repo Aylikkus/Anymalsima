@@ -1645,27 +1645,6 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                 mesh.materials[i + 3] = rock >> 8;
             }
         }
-        // Far-field standing grass: a coarse fixed grid of grass clumps per
-        // patch. Their scale follows the patch spacing (4 m at spacing 1,
-        // 256 m at root spacing 64), so the far field is just enough
-        // silhouette and colour to read as grass out to the preset range.
-        for (int gz = 0; gz < GrassCells; ++gz) {
-            if (cancelled.load(std::memory_order_relaxed)) return {};
-            for (int gx = 0; gx < GrassCells; ++gx) {
-                const double wx =
-                    p.x + (gx + .5) * p.size() / double(GrassCells);
-                const double wz =
-                    p.z + (gz + .5) * p.zExtent() / double(GrassCells);
-                if (wx >= endX || wz >= endZ) continue;
-                const auto g = sampler.grassCanopy(int(std::floor(wx)),
-                                                   int(std::floor(wz)));
-                if (g.height <= 0 || g.coverage <= 0 || !g.species) continue;
-                mesh.grass.push_back(
-                    {float(wx - mesh.origin.x), g.baseY,
-                     float(wz - mesh.origin.y), g.height, g.coverage, g.r, g.g,
-                     g.b, uint16_t(g.seed), g.species, uint8_t(g.seed % 8)});
-            }
-        }
     }
     mesh.waterMapSize = stepped ? p.size() : std::max(1, materialMap);
     mesh.waterLevels.resize(size_t(mesh.waterMapSize) * mesh.waterMapSize * 2);

@@ -1067,7 +1067,6 @@ int main(int argc, char** argv) {
             const auto chunkDrawn = [&](const ChunkCoord& c) {
                 return lod.drawsChunk(c) && chunks.hasUploadedMesh(c);
             };
-            flora.setTerrainLod(&lod);
             flora.setChunkDrawn(chunkDrawn);
             trees.setChunkDrawn(chunkDrawn);
             if (useVolumes) {

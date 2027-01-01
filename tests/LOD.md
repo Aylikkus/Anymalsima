@@ -94,12 +94,12 @@ selected by the `terrainDetail` setting (main menu, applied on world load):
 | Medium | 128 MiB    | 3 MiB        | 6144          | 192          | 1.4         | 64           | 6            | 1024 m            |
 | High   | 256 MiB    | 4 MiB        | 8192          | 256          | 1.0         | 64           | 8            | 1400 m            |
 
-Far standing grass is a coarse 8x8 clump grid per terrain LOD patch sampled
-from `SurfaceSampler::grassCanopy`; `FloraRenderer` draws those clumps with
-the grass program scaled to the clump cell, while the terrain surface lift is
-carried by every smooth patch spacing. Both use the preset's grass LOD range:
-the standing clumps fade out over the last fifth (High stays visible past one
-kilometre), and the surface lift fades from 75% of it.
+Far grass is a continuous terrain-aligned canopy: every smooth patch spacing
+carries the grass height lift and the terrain shader blends the dense-grass
+palette and mottled world-space noise into raised top faces (`v_canopy`,
+`u_grass_canopy`, `u_grass_tip`). Because it is the terrain surface itself,
+it follows hills and never produces floating cards. The preset's grass LOD
+range controls its fade (High stays fully visible past one kilometre).
 
 The active view distance, capped by the preset, also drives terrain fog
 and culling. The residency budget
