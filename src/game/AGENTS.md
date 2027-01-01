@@ -194,7 +194,14 @@ carved. All coordinates stay canonical, queries use the topology's nearest
 images and owner enumeration, and slab queries return nothing outside a
 candidate's depth bounds. The planner stores no world-sized or saved state;
 its terrain callback is pure and thread-safe, and `worldCaveTerrain` is the
-macro region adapter until step 4 supplies the exact terrain sampler.
+macro region adapter until an exact terrain/hydrology callback replaces it.
+`world/generation/caves/cave_sampler.*` builds the solid cells to remove as
+per-column disjoint air intervals: roughened overlapping chambers with rock
+pillars/shelves, winding 2-4 tile passages, bounded-grade entrance routes and
+dead-end spurs, protected floors/headroom, a rock roof, wet-bed/bank and
+protected/lava/vent buffers, and topology-aware chunk/column fields. The
+sampler keeps only a bounded owner-shape cache and per-chunk 16x16 tables;
+step 5 still feeds the intervals into chunk generation and editing.
 
 The runtime `Reservoirs` ledger is created for a sphere and now has the full
 generated

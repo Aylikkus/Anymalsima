@@ -84,6 +84,10 @@ project tests.
 - Cavern planning on Torus and Sphere: dedicated density seeding, seam-aware
   candidate bounds and IDs, single-owner cross-region connections, empty-region
   owner queries, slab skipping, and order/worker-count independence.
+- Cavern shaping on Torus and Sphere: disjoint/stacked air intervals, roof and
+  window bounds, walkable entrance descents to the lowest band, junction and
+  dead-end checks, wet-bed/bank and blocked-site buffers, chunk/region/topology
+  seams, and order/worker-independent chunk fields.
 
 ## Lighting contract and fixtures
 

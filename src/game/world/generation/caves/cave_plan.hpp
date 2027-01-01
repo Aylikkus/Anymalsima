@@ -33,6 +33,8 @@ enum class SeedStream : uint64_t {
     Layout = 2,
     Entrance = 3,
     Connection = 4,
+    Shape = 5,
+    WallNoise = 6,
 };
 
 struct Seeds {
@@ -40,6 +42,8 @@ struct Seeds {
     uint32_t layout = 0;
     uint32_t entrance = 0;
     uint32_t connection = 0;
+    uint32_t shape = 0;
+    uint32_t wallNoise = 0;
 };
 
 uint32_t streamSeed(uint64_t worldSeed, SeedStream stream);
@@ -52,6 +56,10 @@ struct CaveColumn {
     int surfaceY = 0;
     int waterTopY = -1;
     bool protectedSite = false;
+    // Molten or volcanic-vent columns stay solid with a protected buffer, so
+    // carving can never expose lava, a vent or a protected structure site.
+    bool lava = false;
+    bool vent = false;
     // A dry exposed hillside or mountain face where a walking entrance may be
     // considered. Formation shape and exact clearance are decided in step 4.
     bool hillside = false;
@@ -218,6 +226,7 @@ class CavePlanner {
 
     const SurfaceTopology& topology() const { return topology_; }
     const CaveDensityField& density() const { return density_; }
+    const CaveTerrain& terrain() const { return terrain_; }
     const Seeds& seeds() const { return seeds_; }
     uint64_t worldSeed() const { return worldSeed_; }
     int widthRegions() const { return widthRegions_; }

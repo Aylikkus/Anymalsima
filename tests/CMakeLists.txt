@@ -21,6 +21,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landform_conflicts.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landmark_topology.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/caves/cave_plan.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/caves/cave_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/natural_shape.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/lava_flow.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/reservoirs.cpp
@@ -162,6 +163,7 @@ add_executable(world_logic_tests
     unit/game/world/landform_tests.cpp
     unit/game/world/landmark_topology_tests.cpp
     unit/game/world/cavern_plan_tests.cpp
+    unit/game/world/cavern_sampler_tests.cpp
     unit/game/world/hydrology_tests.cpp
     unit/game/world/liquid_cadence_tests.cpp
     unit/game/world/soil_tests.cpp
@@ -1118,7 +1120,11 @@ foreach(case cavern_plan_density_field_and_seed_stream
              cavern_region_candidates_depth_ranges_and_ids
              cavern_connections_have_one_owner_across_seams
              cavern_chunk_query_skips_slabs_and_is_worker_independent
-             cavern_fixed_seed_statistics_and_examples)
+             cavern_fixed_seed_statistics_and_examples
+             cavern_sampler_disjoint_intervals_stacked_rooms_and_roof
+             cavern_sampler_entrance_descent_junction_and_dead_ends
+             cavern_sampler_protects_water_beds_banks_and_sites
+             cavern_sampler_seams_and_order_independence)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;caverns" TIMEOUT 30)

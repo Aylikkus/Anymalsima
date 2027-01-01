@@ -44,6 +44,10 @@ uint64_t packConnectionId(int ownerRegionX, int ownerRegionZ, int slot) {
 
 double lerp(double a, double b, double t) { return a + (b - a) * t; }
 
+bool columnBlocked(const CaveColumn& column) {
+    return column.protectedSite || column.lava || column.vent;
+}
+
 bool validTilePoint(const World& world, int64_t x, int64_t z) {
     return world.width > 0 && world.height > 0 &&
            size_t(world.width) * size_t(world.height) == world.regions.size() &&
@@ -63,7 +67,9 @@ Seeds seedsFor(uint64_t worldSeed) {
     return {streamSeed(worldSeed, SeedStream::Density),
             streamSeed(worldSeed, SeedStream::Layout),
             streamSeed(worldSeed, SeedStream::Entrance),
-            streamSeed(worldSeed, SeedStream::Connection)};
+            streamSeed(worldSeed, SeedStream::Connection),
+            streamSeed(worldSeed, SeedStream::Shape),
+            streamSeed(worldSeed, SeedStream::WallNoise)};
 }
 
 CaveDensityField::CaveDensityField(const SurfaceTopology& topology,
@@ -126,6 +132,9 @@ CaveTerrain worldCaveTerrain(const World& world) {
             }
         }
         out.hillside = dry && (namedSlope || steepest >= 16);
+        // Region-scale protected volcanic sites: keep the whole cone region
+        // solid until an exact vent/lava probe replaces the macro adapter.
+        out.lava = out.vent = region.hasOperation(TerrainOp::Cone);
         return out;
     };
 }
@@ -199,7 +208,7 @@ CaveRegionPlan CavePlanner::buildRegionPlan(int64_t regionX,
         if (density_.at(x, z) < density_.threshold()) continue;
         const CaveColumn column =
             terrain_(int64_t(std::floor(x)), int64_t(std::floor(z)));
-        if (column.protectedSite) continue;
+        if (columnBlocked(column)) continue;
         const int top = column.surfaceY - RoofKeep;
         const int available = top - MinCarveY;
         if (available < 2 * int(tuning::ChamberVerticalMin)) continue;
@@ -242,7 +251,7 @@ CaveRegionPlan CavePlanner::buildRegionPlan(int64_t regionX,
             continue;
         const CaveColumn column =
             terrain_(int64_t(std::floor(x)), int64_t(std::floor(z)));
-        if (column.protectedSite) continue;
+        if (columnBlocked(column)) continue;
         const int top = column.surfaceY - RoofKeep;
         const int available = top - MinCarveY;
         if (available < 2 * int(tuning::JunctionVerticalMin)) continue;
@@ -293,7 +302,7 @@ CaveRegionPlan CavePlanner::buildRegionPlan(int64_t regionX,
             if (density_.at(x, z) < tuning::EntranceDensityThreshold) continue;
             const CaveColumn column =
                 terrain_(int64_t(std::floor(x)), int64_t(std::floor(z)));
-            if (column.protectedSite || column.waterTopY >= 0 ||
+            if (columnBlocked(column) || column.waterTopY >= 0 ||
                 !column.hillside)
                 continue;
             const int top = column.surfaceY - RoofKeep;

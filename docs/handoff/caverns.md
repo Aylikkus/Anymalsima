@@ -150,6 +150,39 @@ Allow dry rooms beneath water. Avoid vents, lava and protected structure sites.
 two separated rooms at the same X/Z, a connected pair and a dry room under
 the deep sea. Check both sides of chunk, region and topology seams.
 
+The sampler lives in `world/generation/caves/cave_sampler.*`. A
+`CaveChunkField` builds one canonical 16x16 chunk lazily from cached owner
+shapes and returns sorted disjoint inclusive air intervals per column
+(`CaveColumnAir`, capacity 16 with nearest-gap merge only on overflow). Owner
+shapes are chambers/junctions (overlapping irregular ellipsoids with 3D wall
+noise, deterministic rock pillars and partial shelves), winding passage
+corridors between local nearest-neighbour nodes and owned cross-region
+connections, occasional spur/dead-end branches and vertical link
+switchbacks, plus a dry entrance route. The path builder resamples a winding
+or coiled curve at one-tile spacing with floor grade at most 0.40, guaranteeing
+at most one-tile steps; corridor height stays at least 3 tiles and main-route
+floor tiles are protected from being carved away by another shape. Entrance
+routes start at the hillside mouth, head inward, bend/switchback to a deep
+anchor, open the roof only where the shallow cut lacks a four-tile roof, and
+then join the local node graph. Entrance/passage noise uses `CaveNoise`:
+periodic 3D value noise on Torus and direction-derived 3D noise on Sphere.
+
+Finalization clamps every interval to Y=16..local roof, applies the four-tile
+rock roof (except chosen entrance openings), subtracts a five-tile solid
+buffer below wet beds and above water level within four horizontal tiles of
+any wet column (so dry rooms survive below deep sea beds while banks stay
+sealed), and clears columns within two tiles of protected structure, lava or
+vent flags. `worldCaveTerrain` now flags volcanic cone regions as lava/vent
+until an exact sampler adapter replaces the macro terrain callback.
+`cavern_sampler_tests.cpp` exercises both topologies for disjoint/stacked
+intervals, roof bounds, a fixed-seed entrance descent to Y<=64, clearance /
+support / one-tile-step traversal, reached junctions and chambers, degree-one
+dead ends, wet-bed/bank protection and protected-site buffers, chunk/region/
+torus-wrap seams, signed aliases, repeated and 1/4-worker reversed queries.
+Chunk generation still does not consume the sampler; step 5 wires the same
+intervals into `LocationGenerator` and `columnBlock` and bumps the generator
+version.
+
 ## 5. Make gameplay and saves agree on the rock
 
 - Feed the same intervals to `LocationGenerator` chunk filling and
