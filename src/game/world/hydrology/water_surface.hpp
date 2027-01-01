@@ -103,10 +103,19 @@ struct WaterSurface {
         return corners;
     }
 
-    // Water vertices carry normalized depth in their color alpha.
+    // Water vertices carry depth in their color alpha through a Reinhard
+    // mapping. Six-tile linear saturation hid deep ocean beds overhead while
+    // still quantizing shallow banks; DepthEncodeScale = depth at alpha 1/2.
+    // Keep the scale in sync with waterDepthMetres in world_surface.sh.
+    static constexpr float DepthEncodeScale = 8.f;
     static constexpr uint32_t depthTint(float depth) {
+        depth = std::max(depth, 0.f);
+        const float encoded = depth / (depth + DepthEncodeScale);
         return 0x00ffffffu |
-               (uint32_t(std::clamp(depth / 6.f, 0.f, 1.f) * 255) << 24);
+               (uint32_t(std::clamp(encoded, 0.f, 1.f) * 255.f + .5f) << 24);
+    }
+    static constexpr float depthFromAlpha(float alpha) {
+        return DepthEncodeScale * alpha / std::max(1.f - alpha, 1.f / 255.f);
     }
     // Blue is free on horizontal faces. Reserve zero for sea ripples.
     constexpr uint32_t surfaceTint(float depth) const {

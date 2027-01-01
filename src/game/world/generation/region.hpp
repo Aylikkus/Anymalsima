@@ -51,9 +51,10 @@ struct Region {
     float humidity;
     float energy;  // потом
 
-    int land_height_m;      // высота суши в метрах - 256 = 0, 512 = 1
-    int land_height_sea_m;  // высота земли отн. уровня моря 0 = 0.5, -256 = 0,
-                            // 256 = 1
+    int land_height_m;      // Absolute surface height in tiles: 64 = ocean
+                            // floor, 384 = sea level, 896 = peak.
+    int land_height_sea_m;  // Surface height relative to sea level: 0 = 384,
+                            // -320 = 64 ocean floor, 512 = 896 peak.
     int water_distance = INT_MAX;
 
     // Shared flat level of a clustered salt pan, or INT_MIN when the region

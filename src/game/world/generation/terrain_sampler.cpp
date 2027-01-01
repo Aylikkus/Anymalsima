@@ -766,15 +766,19 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
             shaped = landforms::localRelief(data, x, z, shaped);
             if (ravines.any()) shaped = ravines.shape(x, z, shaped);
         }
-        const double y = data.hydrology && !withoutLandforms
-                             ? data.hydrology->carve(int(std::floor(x)),
-                                                     int(std::floor(z)), shaped)
-                             : shaped;
-        // Soil retention needs the slope before the channel was cut.
-        return {y,
-                data.generatorVersion >= WorldMeta::IncisedRiverVersion ? shaped
-                                                                        : y,
-                y};
+        const double floorY = double(HeightProfile::OceanFloorY);
+        const double y =
+            std::clamp(data.hydrology && !withoutLandforms
+                           ? data.hydrology->carve(int(std::floor(x)),
+                                                   int(std::floor(z)), shaped)
+                           : shaped,
+                       floorY, double(WORLD_HEIGHT_Y - 1));
+        const double original =
+            data.generatorVersion >= WorldMeta::IncisedRiverVersion ? shaped
+                                                                    : y;
+        // Soil retention needs the slope before the channel was cut. The
+        // generated ocean bed never drops below the shared floor.
+        return {y, std::max(original, floorY), y};
     }
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     // X wraps around the world. Z wraps for wrapped worlds; older saves
@@ -925,10 +929,13 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
     if (const int landmark = landmarks.ceilingAt(x, z); landmark > ceiling)
         ceiling = landmark;
     const double original =
-        std::clamp(shaped, 0.0, std::min(ceiling, double(WORLD_HEIGHT_Y - 1)));
+        std::clamp(shaped, double(HeightProfile::OceanFloorY),
+                   std::min(ceiling, double(WORLD_HEIGHT_Y - 1)));
     double ground = data.hydrology && !withoutLandforms
                         ? data.hydrology->carve(int(x), int(z), original)
                         : original;
+    ground = std::clamp(ground, double(HeightProfile::OceanFloorY),
+                        double(WORLD_HEIGHT_Y - 1));
     // Sparse ash piles inside a burned area raise the ground by one block.
     // Keeping the bump in the height field makes chunks, the distant LOD,
     // collision and edit baselines agree on where the ash sits.

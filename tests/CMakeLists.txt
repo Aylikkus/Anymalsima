@@ -1086,7 +1086,9 @@ foreach(case terrain_caps_repeatability terrain_shared_edges_corners
              terrain_air_chunks_skip_jobs
              terrain_geology_erosion terrain_soil_transition
              terrain_streaming_cache terrain_column_inputs_seams
-             terrain_height_profile terrain_coast_organic
+             terrain_height_profile terrain_deep_ocean_bed_relief
+             terrain_deep_basins_reach_floor_on_seeds
+             terrain_coast_organic
              terrain_surface_ceiling terrain_mountain_relief
              terrain_natural_ramps terrain_natural_outer_corner
              terrain_natural_inner_corner terrain_natural_landing_is_not_cut

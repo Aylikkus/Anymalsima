@@ -144,6 +144,8 @@ const RegionalPalette::RegionData& RegionalPalette::regionData(int rx,
     data.sample = {float(std::max(SEA_LEVEL_Y, cell.landHeightM)),
                    cell.humidity, cell.temperatureC + seasonal, float(dune),
                    float(ice)};
+    // Deep-ocean colours saturate well before 96 m, so the flat-region
+    // shortcut stays representative with the 320-tile ocean basin.
     data.deepSea = cell.wet() && cell.land == int8_t(LandType::DEEP_WATER) &&
                    cell.landHeightM <= SEA_LEVEL_Y - 96 &&
                    cell.temperatureC + seasonal >= 8.f && !ice &&

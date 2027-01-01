@@ -5,6 +5,7 @@
 #include <map>
 #include <vector>
 
+#include "generation/perlin_noise.hpp"
 #include "selector_fixture.hpp"
 #include "world/chunk/location_manager.hpp"
 #include "world/generation/layers_generator.hpp"
@@ -1313,11 +1314,16 @@ TEST(terrain_column_inputs_seams) {
 
 TEST(terrain_height_profile) {
     using namespace HeightProfile;
+    EQUAL(OceanFloorY, 64, "literal ocean floor");
     EQUAL(heightToY(0), OceanFloorY, "ocean floor");
+    EQUAL(heightToY(OceanDeepHeight), OceanFloorY, "deep basin reaches floor");
     EQUAL(heightToY(SeaHeight), SEA_LEVEL_Y, "sea level");
     EQUAL(heightToY(MountainStart), PlainsTopY, "mountain foot");
     EQUAL(heightToY(1), PeakY, "highest peak");
+    EQUAL(SEA_LEVEL_Y, 384, "literal sea level");
     CHECK(PeakY <= WORLD_HEIGHT_Y - SkySpace);
+    // The shallow shelf keeps its old depth profile near the coast.
+    EQUAL(heightToY(.45f), 371, "shallow shelf");
     int previous = heightToY(0);
     for (int i = 1; i <= 1000; ++i) {
         const int y = heightToY(i / 1000.f);
@@ -1332,9 +1338,12 @@ TEST(terrain_height_profile) {
     // Terrain sampling uses the continuous curve: a rounded base would be a
     // one-metre staircase and strip soil from flats whose slope is really
     // gentle.
+    CHECK(std::abs(heightToYContinuous(0) - OceanFloorY) < 1e-9);
+    CHECK(std::abs(heightToYContinuous(OceanDeepHeight) - OceanFloorY) < 1e-9);
     CHECK(std::abs(heightToYContinuous(SeaHeight) - SEA_LEVEL_Y) < 1e-9);
     CHECK(std::abs(heightToYContinuous(MountainStart) - PlainsTopY) < 1e-9);
     CHECK(std::abs(heightToYContinuous(MountainTop) - PeakY) < 1e-9);
+    CHECK(std::abs(heightToYContinuous(.45f) - 371.2) < 1e-3);
     const double plain = heightToYContinuous(.55f);
     CHECK(plain > double(heightToY(.55f)) - 1e-9);
     CHECK(plain < double(heightToY(.55f)) + 1.0);
@@ -1344,6 +1353,71 @@ TEST(terrain_height_profile) {
         const double y = heightToYContinuous(i / 1000.f);
         CHECK(y >= previousContinuous);
         previousContinuous = y;
+    }
+}
+
+TEST(terrain_deep_ocean_bed_relief) {
+    test::Assets assets;
+    auto world =
+        terrainWorld(3, 3, HeightProfile::OceanFloorY, LandType::DEEP_WATER);
+    for (auto& r : world.regions) {
+        r.land_height_m = HeightProfile::heightToY(0.f);
+        r.land = LandType::DEEP_WATER;
+        r.height = .25f;
+    }
+    auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
+    TerrainSampler sampler(data);
+    for (int z = 128; z < 256; z += 7)
+        for (int x = 128; x < 256; x += 7) {
+            const auto terrain = sampler.sample(x, z);
+            EQUAL(terrain.surface_y, HeightProfile::OceanFloorY,
+                  "bed clamped at floor");
+            const auto water = sampler.water(x, z, terrain.surface_y);
+            EQUAL(water.surfaceY, SEA_LEVEL_Y + 1, "water surface");
+            EQUAL(water.topTile() - terrain.surface_y, 320,
+                  "deep ocean holds 320 full water tiles");
+            EQUAL(water.depth(terrain.surface_y), 320, "water depth");
+        }
+}
+
+TEST(terrain_deep_basins_reach_floor_on_seeds) {
+    test::Assets assets;
+    for (const uint64_t seed : {1ull, 42ull, 418ull, 1234ull, 20261212ull}) {
+        auto settings = WorldGenSettings::fromSeed(seed);
+        settings.width = settings.height = 64;
+        World world{};
+        world.width = world.height = 64;
+        world.genSettings = settings;
+        world.regions.resize(64 * 64);
+        PerlinNoise noise(settings.height_seed);
+        Vec2u deepest{};
+        int lowest = INT_MAX;
+        for (int z = 0; z < 64; ++z)
+            for (int x = 0; x < 64; ++x) {
+                auto& r = world.regions[z * 64 + x];
+                r = test::regionAt(0);
+                r.coord = {unsigned(x), unsigned(z)};
+                float h = noise.getHeight(x, z, 64, 64);
+                h = h < .5f ? h / .5f * .495f : .505f + (h - .5f) / .5f * .495f;
+                r.height = h;
+                r.land = elevationLandType(h);
+                r.land_height_m = HeightProfile::heightToY(h);
+                r.land_height_sea_m = r.land_height_m - SEA_LEVEL_Y;
+                if (r.land_height_m < lowest) {
+                    lowest = r.land_height_m;
+                    deepest = r.coord;
+                }
+            }
+        test::bindSelector(world);
+        const auto data = TerrainNeighborhood::capture(world, deepest, assets);
+        TerrainSampler sampler(data);
+        const int x = int(deepest.x) * TerrainTuning::RegionX +
+                      TerrainTuning::RegionX / 2;
+        const int z = int(deepest.y) * TerrainTuning::RegionZ +
+                      TerrainTuning::RegionZ / 2;
+        const auto sample = sampler.sample(x, z);
+        EQUAL(sample.surface_y, HeightProfile::OceanFloorY,
+              "deepest seeded basin bed");
     }
 }
 

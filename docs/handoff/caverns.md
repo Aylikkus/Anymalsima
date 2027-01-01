@@ -59,6 +59,18 @@ water; the step 2 underwater-visibility audit should revisit that encoding.
 a deep basin. Compare preview, generated tiles, water queries and distant
 meshes. Dive to the floor and return without a false air gap or surface jump.
 
+The submerged height curve keeps the old 128-tile shelf depths from
+`OceanShelfHeight` (0.42) to sea level, then steepens to the new 64 floor at
+`OceanDeepHeight` (0.25); both Torus and Sphere sampler paths clamp the final
+bed at `OceanFloorY`. The normalized seed noise bottoms out around 0.12-0.23,
+so deep basins now reach 64 on the checked seeds while coastal shelves keep
+their previous depth. Water vertex alpha uses a Reinhard depth encoding
+(`DepthEncodeScale = 8` m) decoded by `waterDepthMetres` in
+`world_surface.sh`, replacing the six-tile saturation so deep sea triangles
+stay opaque at every viewing angle. Headless terrain, mesh, hydrology, ice,
+preview and LOD cases pass; the device rendering sweep is still unverified in
+this environment.
+
 ## 3. Decide where cave systems can grow
 
 After terrain and hydrology settle, derive a broad, continuous cave density

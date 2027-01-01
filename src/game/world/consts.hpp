@@ -1,7 +1,8 @@
 #pragma once
 
-// Vertical layout (see height_profile.hpp): 0-256 underground, 256-384 ocean,
-// 384 sea level, up to 896 peaks, 896-1024 buildable sky.
+// Vertical layout (see height_profile.hpp): 0-64 underground rock, 64-384
+// ocean basin (bed at 64, water tiles 65-384), 384 sea level, up to 896
+// peaks, 896-1024 buildable sky.
 static constexpr int SEA_LEVEL_Y = 384;
 
 // How many XY chunks cover one region side

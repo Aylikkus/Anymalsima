@@ -489,7 +489,7 @@ struct ColumnGenerationInput {
     // Preserve the original hydrology when a reservoir snapshot updates water.
     bool generatedWet = false;
     // Metres of generated ice. Flat fixtures can use the region's feature.
-    // A full-depth Ice Grave column can freeze water deeper than 127 m.
+    // A full-depth Ice Grave column can freeze the whole 320-tile ocean.
     int16_t iceDepth = -1;
     // Metres of generated snow the column supports (Ice Grave packing). It is
     // reported for air-chunk bounds; the snow ledger projects the geometry.

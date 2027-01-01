@@ -71,7 +71,8 @@ TEST(mesh_sea_depth_at_slab_boundary) {
     for (const auto& vertex : result.water.vertices) {
         if (vertex.ny < .99f) continue;
         ++tops;
-        EQUAL(vertex.tint >> 24, 255u, "deep sea above a slab boundary");
+        const float alpha = float(vertex.tint >> 24) / 255.f;
+        CHECK(WaterSurface::depthFromAlpha(alpha) > 10.f);
         EQUAL((vertex.tint >> 16) & 255u, 0u, "ocean ripples");
     }
     EQUAL(tops, size_t(4), "single sea top");

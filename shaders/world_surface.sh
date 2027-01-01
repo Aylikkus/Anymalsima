@@ -89,6 +89,13 @@ vec2 fallingPhase(vec3 position, vec3 normal, float speed)
                 down * 0.25);
 }
 
+// Inverse of WaterSurface::depthTint (DepthEncodeScale = 8 metres). Covers
+// the full 320-tile ocean instead of saturating at six tiles.
+float waterDepthMetres(float encoded)
+{
+    return 8.0 * encoded / max(1.0 - encoded, 1.0 / 255.0);
+}
+
 vec3 surfaceWaterColor(vec3 position, vec3 relative, vec3 normal,
                        vec2 flow, bool flowing, vec4 sheet, vec3 sun,
                        out float opacity)
@@ -98,8 +105,10 @@ vec3 surfaceWaterColor(vec3 position, vec3 relative, vec3 normal,
     bool falling = abs(normal.y) < 0.01 && flowing;
     float drop = max(0.0, sheet.g);
     float cascade = falling ? smoothstep(0.0, 1.4, drop) : 0.0;
+    float depth = waterDepthMetres(sheet.a);
+    float shallow = clamp(depth / 6.0, 0.0, 1.0);
     vec3 color = mix(vec3(0.085, 0.40, 0.64), vec3(0.033, 0.185, 0.46),
-                     mix(sheet.a, 0.78, cascade));
+                     mix(shallow, 0.78, cascade));
     if (falling) {
         // Unroll the surface over the lip so the same moving contour
         // continues down the face. Shorter detail breaks up long falls.
@@ -154,7 +163,7 @@ vec3 surfaceWaterColor(vec3 position, vec3 relative, vec3 normal,
     color += vec3(1.0, 0.91, 0.75) * glint;
     float crest = surfaceBand(wave + fine * 0.26, 0.82) * detail;
     color += vec3(0.22, 0.31, 0.34) * crest * (speed + 0.24 * sea);
-    opacity = mix(0.20, 0.54, sheet.a) + 0.40 * fresnel
+    opacity = mix(0.20, 0.54, shallow) + 0.40 * fresnel
             + 0.20 * glint + 0.10 * crest * speed;
     if (underside) {
         // The background already accounts for absorption along this ray.
@@ -180,11 +189,10 @@ vec3 surfaceWaterColor(vec3 position, vec3 relative, vec3 normal,
     float foam = smoothstep(0.0, 1.0, impact) * 0.60
                * (0.28 + 0.64 * surfaceBand(wave + impact * 0.15, 0.54));
     opacity = clamp(opacity + cascade * 0.32 + foam * detail, 0.02, 0.96);
-    // The top stores the first six tiles of depth. At grazing angles
-    // even this lower bound can put the bed beyond the 48-tile extinction
-    // distance. Keep deep coast triangles from showing through open sea.
+    // Use the full encoded water depth so a deep ocean bed cannot show
+    // through an open sea triangle at any viewing angle.
     if (sea > 0.5 && !underside) {
-        float path = 6.0 * sheet.a / max(0.001, abs(view.y));
+        float path = depth / max(0.001, abs(view.y));
         opacity = mix(opacity, 1.0, smoothstep(16.0, 48.0, path));
     }
     return mix(color, vec3(0.69, 0.88, 0.87), foam * detail);

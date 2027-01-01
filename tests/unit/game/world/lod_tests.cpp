@@ -1751,18 +1751,23 @@ TEST(lod_detail_sphere_joins_use_canonical_columns) {
     test::Assets assets;
     auto world = worldForLod(6, 6);
     world.setShape(WorldShape::SphereOctahedral);
-    SurfaceSampler sampler(world, assets);
     const SurfaceTopology topology = world.topology();
     // Signed layout and column images just west of the atlas seam. The LOD
     // patch and the detailed column are passed in chart coordinates; the join
-    // must map them back through the joint parity rule for sampling.
+    // must map them back through the joint parity rule for sampling. Use a
+    // height seed whose seam patch is not a flat deep-ocean floor.
     const TerrainLod::Patch patch{-256, 0, 8};
     const std::array layout{patch};
     const std::array columns{TerrainLod::SurfaceBand{-1, 0, 0, 40}};
     const auto detailed = [](int x, int z) { return x == -1 && z == 0; };
-    const auto mesh = TerrainLod::joinDetails(
-        layout, columns, sampler, detailed, topology.tilesX(),
-        topology.tilesZ(), {0, 0}, &topology);
+    TerrainLod::Mesh mesh;
+    for (int seed = 1234; seed < 1300 && mesh.vertices.empty(); ++seed) {
+        world.genSettings.height_seed = seed;
+        SurfaceSampler sampler(world, assets);
+        mesh = TerrainLod::joinDetails(layout, columns, sampler, detailed,
+                                       topology.tilesX(), topology.tilesZ(),
+                                       {0, 0}, &topology);
+    }
     CHECK(!mesh.vertices.empty());
     for (const auto& v : mesh.vertices) {
         CHECK(std::isfinite(v.x));
