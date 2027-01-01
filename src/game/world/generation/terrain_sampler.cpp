@@ -197,6 +197,7 @@ TerrainNeighborhood TerrainNeighborhood::assemble(const World& world,
     result.feature_seed = world.genSettings.feature_seed;
     result.featureContext = world.featureContext;
     result.hydrology = world.hydrology;
+    result.caverns = world.caverns;
     result.topology = world.topology();
     result.field = SurfaceField::fromWorld(world);
     for (int dz = -2; dz <= 2; ++dz)
@@ -2223,6 +2224,8 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                                [&](int rx, int rz) -> const Region& {
                                    return data.at(rx, rz).region;
                                }));
+    const auto caves =
+        data.caverns ? data.caverns->chunk(chunkX, chunkZ) : nullptr;
     ChunkColumnInputs out;
     for (int z = 0; z < Chunk::SIZE_Z; ++z)
         for (int x = 0; x < Chunk::SIZE_X; ++x) {
@@ -2297,7 +2300,20 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 {},
                 data.rockAt(originX + x, originZ + z)};
             auto& column = out.columns[z * Chunk::SIZE_X + x];
-            column.floor_y = floorY;
+            if (caves && !caves->empty()) {
+                const auto& air = caves->column(originX + x, originZ + z);
+                if (!air.empty()) {
+                    column.air = {caves, &air};
+                    if (air.containsAir(terrain.surface_y)) {
+                        column.surface_y =
+                            air.intervals[air.count - 1].minY - 1;
+                        column.soil = {};
+                        column.snowDepth = 0;
+                        column.groundShape = {};
+                    }
+                }
+            }
+            column.floor_y = std::min(floorY, column.surface_y);
             column.glacier = center.glacier;
             if (center.glacierDepth)
                 column.snowSlope =

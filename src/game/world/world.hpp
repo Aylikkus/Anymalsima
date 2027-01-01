@@ -24,6 +24,9 @@ struct Catalog;
 struct Context;
 }  // namespace features
 
+namespace caves {
+class Fields;
+}
 class GeneratedHydrology;
 class Reservoirs;
 class SurfaceTopology;
@@ -137,6 +140,7 @@ class World {
     int projectionVersion = TorusProjectionVersion;
     std::shared_ptr<const GeneratedHydrology> hydrology;
     std::shared_ptr<Reservoirs> reservoirs;
+    std::shared_ptr<const caves::Fields> caverns;
     void update();
     bool isSphere() const { return shape == WorldShape::SphereOctahedral; }
     // Selects a shape and keeps the settings metadata in step.

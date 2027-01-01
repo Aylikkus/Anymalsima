@@ -230,8 +230,9 @@ struct WorldMeta : ISerializable {
     // 95 lowers the ocean bed from Y=256 to Y=64 and steepens the deep end of
     // the submerged height curve; both topologies generate deeper basins.
     static constexpr int DeepOceanVersion = 95;
-    static constexpr int TorusGeneratorVersion = DeepOceanVersion;
-    static constexpr int GeneratorVersion = DeepOceanVersion;
+    static constexpr int CavernVersion = 96;
+    static constexpr int TorusGeneratorVersion = CavernVersion;
+    static constexpr int GeneratorVersion = CavernVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

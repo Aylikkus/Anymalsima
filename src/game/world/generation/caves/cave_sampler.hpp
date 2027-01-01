@@ -115,7 +115,7 @@ inline constexpr int SiteBuffer = 2;
 // planner (and its terrain callback) must outlive the sampler.
 class CaveSampler {
    public:
-    explicit CaveSampler(const CavePlanner& planner);
+    explicit CaveSampler(const CavePlanner& planner, CaveTerrain exact = {});
     ~CaveSampler();
 
     CaveSampler(const CaveSampler&) = delete;
@@ -139,6 +139,21 @@ class CaveSampler {
     struct Impl;
     std::unique_ptr<Impl> impl_;
     const CavePlanner& planner_;
+};
+
+// Shared by all terrain jobs of one stationary gameplay World. Like the
+// surface sampler this borrows the immutable map for its entire lifetime.
+class Fields {
+   public:
+    explicit Fields(const World& world);
+    ~Fields();
+    std::shared_ptr<const CaveChunkField> chunk(int x, int z) const;
+    CaveColumnAir column(int x, int z) const;
+    const CavePlanner& planner() const;
+
+   private:
+    struct State;
+    std::unique_ptr<State> state;
 };
 
 }  // namespace caves

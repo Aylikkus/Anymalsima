@@ -2895,6 +2895,11 @@ int ChunkManager::generatedSurfaceY(unsigned tileX, unsigned tileZ,
                    tileZ / TerrainTuning::RegionZ};
     const TerrainSampler sampler(terrainNeighborhood(rc));
     const int ground = sampler.sample(tileX, tileZ).surface_y;
+    if (terrainWorld.caverns) {
+        const auto air = terrainWorld.caverns->column(tileX, tileZ);
+        if (air.containsAir(ground))
+            return air.intervals[air.count - 1].minY - 1;
+    }
     // Generated water can also carry a one-block snow cap over feature ice.
     return includeWaterCover
                ? std::max(ground, sampler.water(tileX, tileZ, ground).surfaceY)

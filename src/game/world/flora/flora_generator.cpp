@@ -378,7 +378,7 @@ const Env& Generator::env(int64_t x, int64_t z) {
                         .region;
         e.oasisBank = sampler.landmarkAt(cx, z).bank;
         e.saltFlat = sampler.landmarkAt(cx, z).salt;
-        e.valid = true;
+        e.valid = !sampler.entrance(cx, z, sampler.tileSurface(cx, z));
     }
     return cache.emplace(key, e).first->second;
 }

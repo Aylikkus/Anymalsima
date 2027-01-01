@@ -140,6 +140,16 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                             reservoirTop = std::min(y + 1, ceiling);
                         }
                     } else {
+                        // A deep edit may be the only loaded slab. Keep
+                        // the generated exterior and skip unloaded voids.
+                        if (chunks.world().caverns) {
+                            if (y > surface) {
+                                water = mobile.surfaceY;
+                                continue;
+                            }
+                            if (baseline.carved(y)) continue;
+                            if (y == surface) shape = baseline.groundShape;
+                        }
                         ground = y;
                         block =
                             chunks.generatedTerrainBlock(cx, cz, baseline, y);
@@ -223,7 +233,9 @@ bool TerrainEditTracker::refresh(uint64_t key) {
             }
             continue;
         }
-        if (slab < firstSurfaceSlab && !chunk->pieceCellCount()) continue;
+        if (slab < firstSurfaceSlab && !chunk->pieceCellCount() &&
+            !chunks.world().caverns)
+            continue;
         Chunk part;
         std::vector<uint16_t> removed;
         const auto* baseline = chunks.structureBaseline(coord);
@@ -269,6 +281,25 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                             const auto actual = chunk->solidCellAt(cell);
                             part.setPieces(cell, actual.pieces(), {}, true);
                             any = true;
+                        } else if (chunks.world().caverns &&
+                                   worldY <
+                                       next->groundY[ColumnEdit::index(x, z)] &&
+                                   !chunk->rootAt(cell) &&
+                                   !grown.test(tile.block_id)) {
+                            // The same sparse addition and suppression masks
+                            // represent edits in a cave, including mined links
+                            // in previously unbroken rock.
+                            const auto expected = chunks.generatedTerrainBlock(
+                                cx, cz, column, worldY);
+                            if (tile.block_id != expected ||
+                                chunk->shapeAt(cell).code()) {
+                                if (expected) removed.push_back(cell);
+                                if (tile.isSolid()) {
+                                    part.setCell(cell, tile,
+                                                 chunk->shapeAt(cell));
+                                    any = true;
+                                }
+                            }
                         }
                         continue;
                     }

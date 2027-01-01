@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "generation/noise_3d.hpp"
+#include "world/generation/terrain_sampler.hpp"
 
 namespace caves {
 namespace {
@@ -461,6 +462,7 @@ struct CaveSampler::Impl {
           shapeSeed(source.seeds().shape) {}
 
     const CavePlanner* planner = nullptr;
+    CaveTerrain exact;
     CaveNoise noise;
     uint32_t shapeSeed = 0;
 
@@ -497,6 +499,7 @@ struct CaveSampler::Impl {
         const TileImage tile = planner->topology().canonicalTile(x, z);
         const int64_t cx = tile.canonical.x;
         const int64_t cz = tile.canonical.z;
+        if (exact) return exact(cx, cz);
         if (!planner->terrain()) return {};
         return planner->terrain()(cx, cz);
     }
@@ -1212,6 +1215,7 @@ struct CaveSampler::Impl {
                     size_t(lz) * WorldWrap::ChunkSize + size_t(lx);
                 CaveColumnAir& column = field.columns_[index];
                 column.count = 0;
+                if (raw[index].empty()) continue;
                 const CaveColumn& own = terrain.at(x, z);
                 const int surfaceY =
                     std::clamp(own.surfaceY, 0, WORLD_HEIGHT_Y - 1);
@@ -1337,13 +1341,16 @@ struct CaveSampler::Impl {
     }
 };
 
-CaveSampler::CaveSampler(const CavePlanner& planner)
-    : impl_(std::make_unique<Impl>(planner)), planner_(planner) {}
+CaveSampler::CaveSampler(const CavePlanner& planner, CaveTerrain exact)
+    : impl_(std::make_unique<Impl>(planner)), planner_(planner) {
+    impl_->exact = std::move(exact);
+}
 
 CaveSampler::~CaveSampler() = default;
 
 CaveColumn CaveSampler::terrainAt(int64_t x, int64_t z) const {
     const TileImage tile = topology().canonicalTile(x, z);
+    if (impl_->exact) return impl_->exact(tile.canonical.x, tile.canonical.z);
     if (!planner_.terrain()) return {};
     return planner_.terrain()(tile.canonical.x, tile.canonical.z);
 }
@@ -1379,4 +1386,78 @@ CaveColumnAir CaveSampler::column(int64_t x, int64_t z) const {
     return field.column(cx, cz);
 }
 
+}  // namespace caves
+
+namespace caves {
+struct Fields::State {
+    CavePlanner plan;
+    CaveSampler sampler;
+    mutable std::mutex mutex;
+    mutable std::unordered_map<uint64_t, std::shared_ptr<const CaveChunkField>>
+        fields;
+    mutable std::deque<uint64_t> order;
+
+    explicit State(const World& world)
+        : plan(CavePlanner::forWorld(world)),
+          sampler(plan, [&world](int64_t x, int64_t z) {
+              // Shape construction samples isolated mouths. Finalization
+              // makes many adjacent probes, so keep one bounded halo per
+              // worker. Drop its world references at the end of a build.
+              const Vec2u region{unsigned(x / WorldWrap::RegionSize),
+                                 unsigned(z / WorldWrap::RegionSize)};
+              if (!probe || probe->data.center != region)
+                  probe = std::make_unique<Probe>(world, region);
+              auto& terrain = probe->terrain;
+              const int y = terrain.floorSurface(x, z);
+              const auto water = terrain.water(x, z, y);
+              const auto volcano = terrain.volcanoAt(x, z);
+              return CaveColumn{
+                  y,
+                  water.wet() ? water.topTile() : -1,
+                  terrain.cliff(x, z).present || terrain.glacierAt(x, z),
+                  volcano.lavaTopY >= 0,
+                  volcano.vent,
+                  true};
+          }) {}
+    struct Probe {
+        TerrainNeighborhood data;
+        TerrainSampler terrain;
+        Probe(const World& world, Vec2u center)
+            : data(TerrainNeighborhood::baseCapture(world, center)),
+              terrain(data, true) {}
+    };
+    static inline thread_local std::unique_ptr<Probe> probe;
+};
+
+Fields::Fields(const World& world) : state(std::make_unique<State>(world)) {}
+Fields::~Fields() = default;
+const CavePlanner& Fields::planner() const { return state->plan; }
+std::shared_ptr<const CaveChunkField> Fields::chunk(int x, int z) const {
+    const auto key = uint64_t(unsigned(x)) << 32 | unsigned(z);
+    {
+        std::lock_guard lock(state->mutex);
+        if (auto it = state->fields.find(key); it != state->fields.end())
+            return it->second;
+    }
+    struct Reset {
+        ~Reset() { State::probe.reset(); }
+    } reset;
+    auto value =
+        std::make_shared<const CaveChunkField>(state->sampler.buildChunk(x, z));
+    std::lock_guard lock(state->mutex);
+    auto [it, added] = state->fields.emplace(key, value);
+    if (added) {
+        state->order.push_back(key);
+        if (state->order.size() > 512) {
+            state->fields.erase(state->order.front());
+            state->order.pop_front();
+        }
+    }
+    return it->second;
+}
+CaveColumnAir Fields::column(int x, int z) const {
+    const auto p = state->plan.topology().canonicalTile(x, z).canonical;
+    return chunk(p.x / WorldWrap::ChunkSize, p.z / WorldWrap::ChunkSize)
+        ->column(p.x, p.z);
+}
 }  // namespace caves

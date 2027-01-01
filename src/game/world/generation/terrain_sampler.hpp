@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "world/chunk/chunk.hpp"
+#include "world/generation/caves/cave_sampler.hpp"
 #include "world/generation/features/ice_profile.hpp"
 #include "world/generation/flat_cache.hpp"
 #include "world/generation/ground_cover_generator.hpp"
@@ -166,6 +167,7 @@ struct TerrainNeighborhood {
     std::shared_ptr<const features::Context> featureContext;
     mutable int8_t featureWeightCache = -1;
     std::shared_ptr<const GeneratedHydrology> hydrology;
+    std::shared_ptr<const caves::Fields> caverns;
     // Shape-aware seam kernel and the one continuous field entry point. A
     // Torus delegates to the original periodic fields; a sphere evaluates
     // continuous values from the shared unit direction.
@@ -516,6 +518,9 @@ struct ColumnGenerationInput {
     uint64_t lavaOwner = 0;
     GlacierSurface glacier = GlacierSurface::None;
 
+    std::shared_ptr<const caves::CaveColumnAir> air;
+    bool carved(int y) const { return air && air->containsAir(y); }
+
     // Water occupies the space above the floor, not above a projecting roof.
     int waterBedY() const { return floor_y >= 0 ? floor_y : surface_y; }
     bool bedFast() const {
@@ -600,6 +605,9 @@ class TerrainSampler {
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain,
                     WaterSurface water) const;
     SoilColumn floorSoil(int64_t x, int64_t z, WaterSurface water) const;
+    bool entrance(int x, int z, int surface) const {
+        return data.caverns && data.caverns->column(x, z).containsAir(surface);
+    }
     ChunkColumnInputs columns(unsigned chunkX, unsigned chunkZ) const;
 
    private:
