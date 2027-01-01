@@ -12,6 +12,10 @@
 #include "world/hydrology/reservoirs.hpp"
 #include "world/weather/polar_snow.hpp"
 
+namespace grass {
+struct Patch;
+}
+
 // Ground cover of a distant column, as stored in TerrainLod::Mesh::covers:
 // overlay layer + 1 (0 = none), density 0-255, tint RGB565 little endian.
 struct CoverTexel {
@@ -46,6 +50,17 @@ struct SurfaceColumn {
     // Top tile of the lower ground and inclusive underside of the roof.
     int floorY = 0;
     int roofUnderY = -1;
+};
+
+// One distant grass clump sample (TerrainLod builds far-field grass cards):
+// current blade length, cover coverage, base origin and ground tint.
+struct GrassCanopySample {
+    float height = 0;
+    float coverage = 0;
+    float baseY = 0;  // grass mesh instance Y (root is one tile above it)
+    float r = 1, g = 1, b = 1;
+    uint32_t seed = 0;
+    uint8_t species = 0;
 };
 
 // Per-region sampling inputs: captured terrain neighbourhood and rock layers.
@@ -203,6 +218,7 @@ class SurfaceSampler {
     // moved the ground).
     CoverTexel cover(int x, int z);
     float grassHeight(int x, int z);
+    GrassCanopySample grassCanopy(int x, int z);
     std::shared_ptr<const class FloraSpeciesTable> grassRules;
     // Highest structure tile of the chunk column containing (x, z), or -1.
     int structureTop(int x, int z);
@@ -234,6 +250,8 @@ class SurfaceSampler {
 
    private:
     bool hasEdits(int x0, int z0, int x1, int z1);
+    bool grassSite(int x, int z, grass::Patch& patch, int& surfaceY, Tile& tile,
+                   float& support);
     using RegionInput = SurfaceRegionInput;
     const RegionInput& input(int x, int z);
     uint64_t regionKey(int x, int z) const;

@@ -88,11 +88,18 @@ work.
 Presets are `TerrainLod::Qualities` in `src/game/world/lod/terrain_lod.hpp`,
 selected by the `terrainDetail` setting (main menu, applied on world load):
 
-| Preset | GPU budget | Upload/frame | View distance | Exact radius | Pixel error | Material map | Chunk radius |
-|--------|-----------:|-------------:|--------------:|-------------:|------------:|-------------:|-------------:|
-| Low    | 64 MiB     | 2 MiB        | 4096          | 128          | 2.0         | 32           | 4            |
-| Medium | 128 MiB    | 3 MiB        | 6144          | 192          | 1.4         | 64           | 6            |
-| High   | 256 MiB    | 4 MiB        | 8192          | 256          | 1.0         | 64           | 8            |
+| Preset | GPU budget | Upload/frame | View distance | Exact radius | Pixel error | Material map | Chunk radius | Grass LOD range |
+|--------|-----------:|-------------:|--------------:|-------------:|------------:|-------------:|-------------:|------------------:|
+| Low    | 64 MiB     | 2 MiB        | 4096          | 128          | 2.0         | 32           | 4            | 768 m             |
+| Medium | 128 MiB    | 3 MiB        | 6144          | 192          | 1.4         | 64           | 6            | 1024 m            |
+| High   | 256 MiB    | 4 MiB        | 8192          | 256          | 1.0         | 64           | 8            | 1400 m            |
+
+Far standing grass is a coarse 8x8 clump grid per terrain LOD patch sampled
+from `SurfaceSampler::grassCanopy`; `FloraRenderer` draws those clumps with
+the grass program scaled to the clump cell, while the terrain surface lift is
+carried by every smooth patch spacing. Both use the preset's grass LOD range:
+the standing clumps fade out over the last fifth (High stays visible past one
+kilometre), and the surface lift fades from 75% of it.
 
 The active view distance, capped by the preset, also drives terrain fog
 and culling. The residency budget

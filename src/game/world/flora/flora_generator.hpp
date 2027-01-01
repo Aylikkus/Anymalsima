@@ -228,3 +228,32 @@ struct FloraGenerationInput {
 // agree on plants near their border without communicating, whatever the
 // job order, and the pattern repeats across the X seam.
 FloraLayer generateFlora(const FloraGenerationInput& input);
+
+// A distant large plant drawn as a billboard (FloraRenderer) instead of its
+// detailed mesh. Only large species (tile footprints, e.g. bushes) get far
+// billboards; small flowers and herbs keep their near representation.
+struct FloraBillboard {
+    float x = 0, y = 0, z = 0;  // plant base (canonical X)
+    uint8_t species = 0;
+    int32_t birthDay = 0;
+    uint32_t hash = 0;  // rotation, variation and thinning order
+    bool operator==(const FloraBillboard&) const = default;
+};
+
+struct FloraRegionBillboardsInput {
+    const FloraSpeciesTable* rules = nullptr;
+    // Captured around `region` (TerrainNeighborhood::capture).
+    const TerrainNeighborhood* terrain = nullptr;
+    Vec2u region{};
+    // Same seed pair as generateFlora: the world's flora seed, once per
+    // epoch and once fixed for cluster patches.
+    uint32_t seed = 0;
+    uint32_t clusterSeed = 0;
+};
+
+// Large plants whose anchor lies in one region. Placement matches
+// generateFlora's large-species candidates and conflict rule (without loaded
+// chunks or saved/edited flora): the same species, positions and ages, so
+// they cross-fade cleanly at the hand-over to detailed chunks.
+std::vector<FloraBillboard> regionFloraBillboards(
+    const FloraRegionBillboardsInput& input);

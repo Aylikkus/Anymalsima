@@ -847,4 +847,28 @@ TEST(dense_grass_lod) {
     auto mesh =
         TerrainLod::build({256, 256, 1}, sampler, std::atomic_bool{false});
     CHECK(std::ranges::any_of(mesh.vertices, [](auto& v) { return v.tz > 0; }));
+    // Terrain LOD patches also carry standing far-grass clumps (exact and
+    // coarse), sampled from the same generated grass state.
+    CHECK(!mesh.grass.empty());
+    for (const auto& c : mesh.grass) {
+        CHECK(c.height > 0 && c.coverage > 0 && c.species != 0);
+        CHECK(c.x >= 255 && c.x <= 289 && c.z >= 255 && c.z <= 289);
+        CHECK(c.r > 0 && c.g > 0 && c.b > 0);
+    }
+    const auto sample = sampler.grassCanopy(260, 260);
+    CHECK(sample.height > 0 && sample.coverage > 0 && sample.species != 0);
+    // The canopy lift is carried by coarse patches too (the far landscape),
+    // and the quality presets keep it visible out to at least a kilometre on
+    // the highest preset.
+    for (const auto& patch :
+         {TerrainLod::Patch{256, 256, 8}, TerrainLod::Patch{0, 0, 16}}) {
+        auto coarse =
+            TerrainLod::build(patch, sampler, std::atomic_bool{false});
+        CHECK(std::ranges::any_of(coarse.vertices,
+                                  [](auto& v) { return v.tz > 0; }));
+        CHECK(!coarse.grass.empty());
+    }
+    CHECK(TerrainLod::Qualities[0].grassLodDistance > 640);
+    CHECK(TerrainLod::Qualities[1].grassLodDistance >= 1000);
+    CHECK(TerrainLod::Qualities[2].grassLodDistance >= 1000);
 }

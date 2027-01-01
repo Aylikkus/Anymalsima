@@ -254,14 +254,35 @@ struct Env {
 class Generator {
    public:
     explicit Generator(const FloraGenerationInput& in)
-        : in(in),
-          rules(*in.rules),
+        : rules(*in.rules),
+          terrain(*in.terrain),
           sampler(*in.terrain),
           period(in.terrain->periodX()),
           originX(int64_t(in.coord.x) * Chunk::SIZE_X),
-          originZ(int64_t(in.coord.z) * Chunk::SIZE_Z) {}
+          originZ(int64_t(in.coord.z) * Chunk::SIZE_Z),
+          sizeX(Chunk::SIZE_X),
+          sizeZ(Chunk::SIZE_Z),
+          columns(in.columns),
+          tiles(in.tiles),
+          seed(in.seed),
+          clusterSeed(in.clusterSeed),
+          treeDiscs(in.treeDiscs),
+          chunkY(int(in.coord.y)) {}
+
+    explicit Generator(const FloraRegionBillboardsInput& in)
+        : rules(*in.rules),
+          terrain(*in.terrain),
+          sampler(*in.terrain),
+          period(in.terrain->periodX()),
+          originX(int64_t(in.region.x) * TerrainTuning::RegionX),
+          originZ(int64_t(in.region.y) * TerrainTuning::RegionZ),
+          sizeX(TerrainTuning::RegionX),
+          sizeZ(TerrainTuning::RegionZ),
+          seed(in.seed),
+          clusterSeed(in.clusterSeed) {}
 
     FloraLayer run();
+    std::vector<FloraBillboard> runBillboards();
 
    private:
     struct Candidate {
@@ -279,9 +300,10 @@ class Generator {
     void candidates(const FloraSpeciesRule& r, double x0, double z0, double x1,
                     double z1, F&& fn);
     bool conflict(const Candidate& a, const Candidate& b) const;
+    bool outranks(const Candidate& a, const Candidate& b) const;
     bool owned(double x, double z) const {
-        return x >= originX && x < originX + Chunk::SIZE_X && z >= originZ &&
-               z < originZ + Chunk::SIZE_Z;
+        return x >= originX && x < originX + sizeX && z >= originZ &&
+               z < originZ + sizeZ;
     }
     int64_t wrapX(int64_t x) const {
         if (period <= 0) return x;
@@ -291,11 +313,18 @@ class Generator {
     void add(FloraLayer& out, const FloraSpeciesRule& r, double x, double z,
              uint32_t hash);
 
-    const FloraGenerationInput& in;
     const FloraSpeciesTable& rules;
+    const TerrainNeighborhood& terrain;
     TerrainSampler sampler;
     int period;
     int64_t originX, originZ;
+    int sizeX, sizeZ;
+    const ChunkColumnInputs* columns = nullptr;
+    const Chunk* tiles = nullptr;
+    uint32_t seed = 0;
+    uint32_t clusterSeed = 0;
+    const std::vector<TreeDisc>* treeDiscs = nullptr;
+    int chunkY = 0;
     std::unordered_map<uint64_t, Env> cache;
 };
 
@@ -304,7 +333,7 @@ const Env& Generator::env(int64_t x, int64_t z) {
     const uint64_t key = (uint64_t(uint32_t(cx)) << 32) | uint32_t(z);
     if (auto it = cache.find(key); it != cache.end()) return it->second;
     Env e;
-    const int depth = in.terrain->height * TerrainTuning::RegionZ;
+    const int depth = terrain.height * TerrainTuning::RegionZ;
     if (z >= 0 && (depth <= 0 || z < depth) && cx >= 0) {
         // Own columns come from the generation inputs; elsewhere the same
         // values are sampled (TerrainSampler::columns uses these calls).
@@ -312,9 +341,9 @@ const Env& Generator::env(int64_t x, int64_t z) {
         SoilColumn soil;
         WaterSurface water;
         bool frozen = false;
-        if (in.columns && lx >= 0 && lx < Chunk::SIZE_X && lz >= 0 &&
+        if (columns && lx >= 0 && lx < Chunk::SIZE_X && lz >= 0 &&
             lz < Chunk::SIZE_Z) {
-            const auto& c = in.columns->columns[lz * Chunk::SIZE_X + lx];
+            const auto& c = columns->columns[lz * Chunk::SIZE_X + lx];
             e.surfaceY = c.surface_y;
             e.slope = c.slope;
             e.shape = c.groundShape;
@@ -343,9 +372,9 @@ const Env& Generator::env(int64_t x, int64_t z) {
             e.soil = soil.layers[0].data_id;
             e.topsoil = soil.layers[0].topsoil;
         }
-        e.region = &in.terrain
-                        ->at(int(cx / TerrainTuning::RegionX),
-                             int(z / TerrainTuning::RegionZ))
+        e.region = &terrain
+                        .at(int(cx / TerrainTuning::RegionX),
+                            int(z / TerrainTuning::RegionZ))
                         .region;
         e.oasisBank = sampler.landmarkAt(cx, z).bank;
         e.saltFlat = sampler.landmarkAt(cx, z).salt;
@@ -359,17 +388,17 @@ bool Generator::suits(const FloraSpeciesRule& r, const Env& e) const {
     return floraSuits(rules, r,
                       {e.surfaceY, e.slope, e.cover, e.coverDensity, e.soil,
                        e.topsoil, e.region, e.submerged, e.sea, e.frozen,
-                       e.waterDepth, in.terrain->generatorVersion, e.oasisBank,
-                       e.saltFlat, in.terrain->featureContext.get()});
+                       e.waterDepth, terrain.generatorVersion, e.oasisBank,
+                       e.saltFlat, terrain.featureContext.get()});
 }
 
 bool Generator::suits(const Candidate& c) {
-    if (in.treeDiscs) {
+    if (treeDiscs) {
         // A large plant's footprint is a box; pad by its half diagonal.
         const double pad = c.rule->large ? 0.5 * std::hypot(c.rule->footprintX,
                                                             c.rule->footprintZ)
                                          : 0;
-        for (const auto& disc : *in.treeDiscs)
+        for (const auto& disc : *treeDiscs)
             if (disc.contains(c.x, c.z, pad)) return false;
     }
     const auto& anchor =
@@ -412,13 +441,10 @@ void Generator::candidates(const FloraSpeciesRule& r, double x0, double z0,
             const int64_t wi = axis.wrap(i);
             // One local vegetation modifier per cell, so a dense stand gets
             // extra candidate opportunities when its probability saturates.
-            const auto flags = in.terrain
-                                   ? in.terrain->vegetationAt(
-                                         int64_t(std::floor((i + .5) * cellX)),
-                                         int64_t(std::floor((j + .5) * cellZ)))
-                                   : vegetation::Weights{};
-            const double vegetation =
-                in.terrain ? in.terrain->floraFactor(flags, r.large) : 1.0;
+            const auto flags =
+                terrain.vegetationAt(int64_t(std::floor((i + .5) * cellX)),
+                                     int64_t(std::floor((j + .5) * cellZ)));
+            const double vegetation = terrain.floraFactor(flags, r.large);
             const int slots =
                 vegetation > 1
                     ? std::max(r.perCell,
@@ -426,9 +452,8 @@ void Generator::candidates(const FloraSpeciesRule& r, double x0, double z0,
                     : r.perCell;
             const double chanceScale = vegetation / slots;
             for (int k = 0; k < slots; ++k) {
-                const uint32_t base = r.persistentSites && in.clusterSeed
-                                          ? in.clusterSeed
-                                          : in.seed;
+                const uint32_t base =
+                    r.persistentSites && clusterSeed ? clusterSeed : seed;
                 const uint32_t s = base ^ r.seed ^ uint32_t(k * 0x9e3779b1u);
                 const double x =
                     (double(i) + SoilGenerator::unit(wi, j, s ^ 0x11u)) * cellX;
@@ -438,10 +463,9 @@ void Generator::candidates(const FloraSpeciesRule& r, double x0, double z0,
                 const double density =
                     r.density.sample(SoilGenerator::unit(wi, j, s ^ 0x33u));
                 double chance = std::min(1.0, density * keep * chanceScale);
-                if (in.terrain)
-                    chance *= 1.0 - in.terrain->vegetationSuppression(x, z);
-                chance *= floraClusterMask(
-                    r, in.clusterSeed ? in.clusterSeed : in.seed, x, z, period);
+                chance *= 1.0 - terrain.vegetationSuppression(x, z);
+                chance *= floraClusterMask(r, clusterSeed ? clusterSeed : seed,
+                                           x, z, period);
                 if (SoilGenerator::unit(wi, j, s ^ 0x44u) >= chance) continue;
                 Candidate c{&r,
                             x,
@@ -472,14 +496,21 @@ bool Generator::conflict(const Candidate& a, const Candidate& b) const {
            b.minZ - gap < az1;
 }
 
+bool Generator::outranks(const Candidate& a, const Candidate& b) const {
+    if (a.rule->priority != b.rule->priority)
+        return a.rule->priority > b.rule->priority;
+    if (a.rank != b.rank) return a.rank < b.rank;
+    return a.hash < b.hash;
+}
+
 void Generator::add(FloraLayer& out, const FloraSpeciesRule& r, double x,
                     double z, uint32_t hash) {
     const auto& e = env(int64_t(std::floor(x)), int64_t(std::floor(z)));
-    if (e.surfaceY / Chunk::SIZE_Y != int(in.coord.y)) return;
-    const int ly = e.surfaceY - int(in.coord.y) * Chunk::SIZE_Y;
+    if (e.surfaceY / Chunk::SIZE_Y != chunkY) return;
+    const int ly = e.surfaceY - chunkY * Chunk::SIZE_Y;
     const int lx16 = std::clamp(int((x - originX) * 16), 0, 255);
     const int lz16 = std::clamp(int((z - originZ) * 16), 0, 255);
-    if (in.tiles) {
+    if (tiles) {
         // Live tiles: the ground under the plant (its footprint, as far as
         // it lies in this chunk) must still be solid with open air above.
         const int sx = r.large ? r.footprintX : 1;
@@ -492,13 +523,13 @@ void Generator::add(FloraLayer& out, const FloraSpeciesRule& r, double x,
              ++tz)
             for (int tx = std::max(0, x0);
                  tx < std::min(Chunk::SIZE_X, x0 + sx); ++tx) {
-                const auto ground = in.tiles->cellAt(tx, ly, tz);
+                const auto ground = tiles->cellAt(tx, ly, tz);
                 if (!floraSupportHeight(r, ground, (lx16 % 16 + .5f) / 16,
                                         (lz16 % 16 + .5f) / 16))
                     return;
                 for (int h = 1; h <= r.heightTiles && ly + h < Chunk::SIZE_Y;
                      ++h) {
-                    const auto& above = in.tiles->tiles[tz][ly + h][tx];
+                    const auto& above = tiles->tiles[tz][ly + h][tx];
                     if (r.water.required) {
                         if (above.isSolid() ||
                             above.liquid != LiquidType::Water)
@@ -527,7 +558,7 @@ FloraLayer Generator::run() {
     FloraLayer out;
     const int reach = rules.reach();
     const double x0 = double(originX), z0 = double(originZ);
-    const double x1 = x0 + Chunk::SIZE_X, z1 = z0 + Chunk::SIZE_Z;
+    const double x1 = x0 + sizeX, z1 = z0 + sizeZ;
     // Large plants: candidates around the chunk; a candidate survives when
     // no conflicting valid candidate outranks it (a local rule, so every
     // chunk decides the same without the global greedy order).
@@ -538,12 +569,6 @@ FloraLayer Generator::run() {
                        [&](const Candidate& c) {
                            if (suits(c)) large.push_back(c);
                        });
-    const auto outranks = [](const Candidate& a, const Candidate& b) {
-        if (a.rule->priority != b.rule->priority)
-            return a.rule->priority > b.rule->priority;
-        if (a.rank != b.rank) return a.rank < b.rank;
-        return a.hash < b.hash;
-    };
     const double inner = rules.verdict();
     std::vector<const Candidate*> kept;
     for (const auto& a : large) {
@@ -606,6 +631,42 @@ FloraLayer Generator::run() {
     return out;
 }
 
+std::vector<FloraBillboard> Generator::runBillboards() {
+    std::vector<FloraBillboard> out;
+    const int reach = rules.reach();
+    const double x0 = double(originX), z0 = double(originZ);
+    const double x1 = x0 + sizeX, z1 = z0 + sizeZ;
+    std::vector<Candidate> large;
+    for (const auto& r : rules.species())
+        if (r.large)
+            candidates(r, x0 - reach, z0 - reach, x1 + reach, z1 + reach,
+                       [&](const Candidate& c) {
+                           if (suits(c)) large.push_back(c);
+                       });
+    for (const auto& a : large) {
+        if (!owned(a.x, a.z)) continue;
+        const bool beaten =
+            std::any_of(large.begin(), large.end(), [&](const Candidate& b) {
+                return &a != &b && conflict(a, b) && outranks(b, a);
+            });
+        if (beaten) continue;
+        const auto& e = env(int64_t(std::floor(a.x)), int64_t(std::floor(a.z)));
+        if (!e.valid) continue;
+        FloraBillboard b;
+        b.x = float(a.x);
+        b.y = float(e.surfaceY + 1);
+        b.z = float(a.z);
+        b.species = a.rule->id;
+        b.birthDay =
+            -int32_t(double(a.hash & 0xFF) / 255.0 * a.rule->maxAgeDays * 0.9);
+        b.hash = a.hash;
+        out.push_back(b);
+    }
+    std::sort(out.begin(), out.end(),
+              [](const auto& a, const auto& b) { return a.hash < b.hash; });
+    if (out.size() > 4096) out.resize(4096);
+    return out;
+}
 }  // namespace
 
 double floraClusterMask(const FloraSpeciesRule& r, uint32_t worldSeed, double x,
@@ -678,4 +739,10 @@ bool floraSuits(const FloraSpeciesTable& table, const FloraSpeciesRule& r,
 FloraLayer generateFlora(const FloraGenerationInput& input) {
     if (!input.rules || input.rules->empty() || !input.terrain) return {};
     return Generator(input).run();
+}
+
+std::vector<FloraBillboard> regionFloraBillboards(
+    const FloraRegionBillboardsInput& input) {
+    if (!input.rules || !input.rules->anyLarge() || !input.terrain) return {};
+    return Generator(input).runBillboards();
 }

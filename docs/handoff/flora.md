@@ -336,8 +336,12 @@ a debug speed control). It is shared groundwork with day/night and with
   following the light-glare template. Instance data holds position,
   rotation/scale, seed and stage blend.
 - **Distance:** dithered fade-out at about 80–100 m, inside the detail radius.
-  Beyond it the ground-cover LOD tint stands in. Bush impostors in distant
-  terrain are a later step shared with trees.
+  Beyond it the ground-cover LOD tint stands in for small plants. Large
+  plants (tile footprints, e.g. bushes) hand over to crossed-card billboards
+  built per region by the same low-priority jobs as tree billboards
+  (`regionFloraBillboards`, `FloraMeshBuilder::buildBillboard`) and drawn by
+  `FloraRenderer` out to 600 m, cross-fading at their detailed fade distance.
+  Small flowers, ferns and herbs keep their near-only behavior.
 - **RO-style blending:**
   - Clump normals point away from the clump centre, so bushes shade as soft
     volumes instead of showing card edges.
@@ -530,8 +534,13 @@ Each step builds, runs and is testable on its own.
 - `shaders/foliage/`: alpha cutout, wind (tips sway, travelling gusts),
   dithered distance fade, double-sided card lighting, translucency.
 - Fade distance grows with plant height (`FloraRenderer::fadeDistance`):
-  tufts and flowers fade out by about 45-55 m, bushes at 100 m, which keeps
-  the numerous small plants cheap.
+  tufts and flowers fade out by about 45-55 m, bushes at 100 m (clamped to
+  the detailed hand-over radius on each preset), which keeps the numerous
+  small plants cheap. Large plants continue as billboards: per-region
+  `regionFloraBillboards` jobs share the tree billboard capture, use the same
+  candidate/conflict rule as chunk generation, and draw three crossed
+  silhouette cards (`buildBillboard`) with growth stages, light and a
+  complementary fade-in out to `BushBillboardEnd = 600 m`.
 - Foliage texture arrays (`ResourceManager::buildFoliageTextureArrays`,
   256x256, layer = foliage material id - 1); mips keep the cutout coverage
   of the full-size card.
@@ -717,12 +726,11 @@ first sketch; the trees handoff supersedes them where they differ.
   metres (`maxHeight()` grows, so edit and render reach must follow).
 - Chopping yields wood through the harvest path; a felled tree becomes a
   stump instance.
-- Distant impostors: bake each tree and bush variant into a small billboard
-  atlas (front, side, top) at load; LOD patches carry a per-patch instance
-  list built by the LOD jobs from the same deterministic placement (only
-  large species), drawn instanced with dithered cross-fade against the
-  detailed plants at the fade distance. Dense forests may instead darken and
-  roughen the LOD surface (a canopy layer in the cover map).
+- Distant impostors: large flora now share the tree region-billboard jobs and
+  draw crossed silhouette cards out to 600 m with a dithered hand-over at the
+  detailed fade distance. A baked per-species billboard atlas or per-LOD
+  patch instance lists remain possible refinements; dense forests may instead
+  darken and roughen the LOD surface (a canopy layer in the cover map).
 - Shadows: plants and trees cast far-light shadows (a caster pass with the
   cutout) once the shadow budget allows; trees first.
 
@@ -785,4 +793,6 @@ the epoch-free seed. What a quest needs next:
 Known limits: a covered tile next to an uncovered one (rock, other soil)
 ends the overlay at the tile edge; cover regrows only while loaded; plants
 cast no shadows; foliage normal maps are loaded but not yet used for
-lighting; bushes are not drawn on distant terrain (see step 10).
+lighting; large-plant billboards use the generated natural placement (saved,
+cut or removed large plants near the detailed boundary are not reflected in
+far billboards until their region job is rebuilt).

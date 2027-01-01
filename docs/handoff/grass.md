@@ -397,8 +397,24 @@ painted-cover colour as detailed ground (no extra canopy tint), and
 `FloraRenderer` skips chunks the terrain LOD is drawing, so blades, painted
 cover and the lifted canopy meet without a bright/dark ring. Terrain
 detail masks, wind and fog are handled in the terrain shader.
-Spacing above eight metres falls back to painted cover. The LOD case
-compares a generated column with its live tiles and a reloaded cut field.
+All smooth patch spacings now carry the low-detail canopy lift (it used to
+stop at spacing 8 m, which cut it off before the horizon), and
+`TerrainLod::Quality::grassLodDistance` controls the grass LOD range:
+768 m on Low, 1024 m on Medium and 1400 m on High. Far-field standing grass
+comes from `TerrainLod::Mesh::grass`: each terrain LOD patch samples an 8x8
+grid of `SurfaceSampler::grassCanopy` clumps on the worker (height, coverage,
+seed, tint and the edited/cut grass state), and `FloraRenderer` draws them
+with the grass program as band 3, scaled to the clump cell. Grass shader
+width scales with the instance cell (`i_data0.w`), so the same card mesh
+forms a sparse, broad standing canopy at distance; the far band fades in
+complementarily as detailed band 2 fades out at `grassReach` and fades out at
+`grassLodDistance` (over the last fifth, keeping High fully visible past one
+kilometre). The canopy lift on the terrain surface fades from 75% of the same
+distance. `TerrainLodManager::forEachDrawnGrass` exposes the drawn patch
+images (including sphere Rotate180 images) to the renderer, so wrapping and
+terrain edits match. The LOD case compares a generated column with its live
+tiles and a reloaded cut field, checks coarse spacing 8 and 16 patches still
+carry the lift, and checks standing clumps and far grass mesh variants.
 
 
 9. [Meadow](../../screenshots/grass-meadow.png) and

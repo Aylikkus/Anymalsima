@@ -17,6 +17,7 @@
 
 class GroundedProbe;
 class SkyHeightMap;
+class TerrainLodManager;
 
 // Main-thread GPU side of plants (docs/handoff/flora.md, sections 5 and 6).
 //
@@ -34,6 +35,10 @@ class SkyHeightMap;
 class FloraRenderer {
    public:
     static constexpr float FadeEnd = 100;
+    // Large plants (bushes, shrubs) continue beyond the detailed chunks as
+    // billboards out to here, cross-fading with their detailed plants at
+    // the detailed fade distance.
+    static constexpr float BushBillboardEnd = 600;
     // Fade distance of a plant `height` metres tall.
     static float fadeDistance(float height) {
         return std::clamp(35.f + 35.f * height, 45.f, FadeEnd);
@@ -63,6 +68,8 @@ class FloraRenderer {
     }
 
     void setGrassEdits(const TerrainEdits* e) { grassEdits = e; }
+    // Far-field standing grass clumps are read from the terrain LOD patches.
+    void setTerrainLod(const TerrainLodManager* lod) { terrainLod = lod; }
     void setGrassQuality(int level) {
         const int quality = std::clamp(level, 0, 2);
         grassScale = quality * .125f + .75f;
@@ -71,6 +78,7 @@ class FloraRenderer {
         const int keep =
             std::max(0, TerrainLod::Qualities[quality].chunkRadius - 1);
         grassReach = std::max(1.f, float(keep * Chunk::SIZE_X) - 2.f);
+        grassLodDistance = TerrainLod::Qualities[quality].grassLodDistance;
     }
     // Skip chunks the terrain renderer is not drawing (distant LOD proxy).
     void setChunkDrawn(std::function<bool(const ChunkCoord&)> drawn) {
@@ -79,6 +87,7 @@ class FloraRenderer {
     size_t grassBytes() const { return uploaded; }
     size_t grassTriangles() const { return triangles; }
     size_t drawnPlants() const { return drawn; }
+    size_t drawnBillboards() const { return billboardsDrawn; }
     size_t drawCalls() const { return calls; }
     size_t meshCount() const { return meshes.size(); }
     // Main-thread time of the last render() (cache upkeep, grouping,
@@ -104,6 +113,12 @@ class FloraRenderer {
         uint64_t lastRefresh = 0;
         bool valid = false;
     };
+    struct BillboardEntry {
+        FloraMesh cpu;
+        MeshHandle gpu;
+        float height = 1;
+        float radius = 1;
+    };
 
     static uint32_t meshKey(uint8_t species, int variant, FloraStage stage) {
         return uint32_t(species) << 16 | uint32_t(variant) << 8 |
@@ -112,6 +127,11 @@ class FloraRenderer {
     const MeshEntry* mesh(uint32_t key, int& budget);
     void rebuild(const ChunkCoord& coord, ChunkPlants& cache, double today);
     void rebuildGrass(const ChunkCoord& coord, ChunkPlants& cache);
+    const BillboardEntry* billboardMesh(uint8_t species);
+    void drawBillboards(RenderTarget& target, const Camera& camera,
+                        const Frustum& frustum,
+                        const std::vector<ShaderProperty*>& base, double ex,
+                        double ey, double ez, double today);
     ShaderProperty contact, body;
     std::string grassShader = "grass";
     void invalidate(const ChunkCoord& coord);
@@ -122,6 +142,7 @@ class FloraRenderer {
     IRenderer& renderer;
     FloraMeshBuilder builder;
     std::unordered_map<uint32_t, MeshEntry> meshes;
+    std::unordered_map<uint8_t, BillboardEntry> billboardMeshes;
     std::unordered_map<ChunkCoord, ChunkPlants> caches;
     uint64_t refreshSerial = 0;
     std::deque<bgfx::InstanceDataBuffer> instances;  // stable addresses
@@ -139,8 +160,10 @@ class FloraRenderer {
     double grassDay = 0;
     float grassScale = 1;
     float grassReach = 118;
+    float grassLodDistance = TerrainLod::Qualities[0].grassLodDistance;
+    const TerrainLodManager* terrainLod = nullptr;
     std::function<bool(const ChunkCoord&)> chunkDrawn;
     size_t uploaded = 0, triangles = 0;
-    size_t drawn = 0, calls = 0;
+    size_t drawn = 0, billboardsDrawn = 0, calls = 0;
     double cpuMs = 0;
 };

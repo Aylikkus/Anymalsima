@@ -291,7 +291,10 @@ plants and trees require full-height landings.
 | `persistent_sites` | false | keep the plant's sites when long-unvisited areas are re-drawn (rare and landmark plants) |
 
 Realistic densities: grass tufts 30 to 90, flowers 3 to 15, ferns 1 to 5,
-bushes 0.5 to 2 per 100 m².
+bushes 0.5 to 2 per 100 m². Species with a `footprint.tiles` (large plants
+such as bushes) also get a distant billboard silhouette built from their first
+leaf-clump material, so they stay visible in the terrain LOD out to 600 m;
+small radius-based plants keep their near-only fade.
 
 #### Aquatic plants
 
@@ -569,7 +572,7 @@ the working example. Replace it in place to try the following settings.
 ```
 
 The table lists parser defaults. The shipped recipe above overrides several
-values for a taller, denser field. The optional fields go inside `grass`. Distances are in metres.
+values for a taller, denser field. The optional fields go inside `grass`. Distances are in metres. The distant standing-grass LOD samples the same recipe through `SurfaceSampler::grassCanopy` (8x8 clumps per terrain LOD patch) and draws broad low-detail blade fans out to the preset range, so no separate LOD recipe is needed.
 Normal placement checks use soil, climate, vegetation, slope and required
 ground cover. The existing cover density includes vegetation and terrain
 effects. A planted patch uses the cover appropriate to its soil and climate.

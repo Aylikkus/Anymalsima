@@ -673,3 +673,70 @@ FloraMesh FloraMeshBuilder::build(uint8_t species, int variant,
                    variant % Variants, stage)
         .run();
 }
+
+FloraBillboardMesh FloraMeshBuilder::buildBillboard(uint8_t species) const {
+    FloraBillboardMesh out;
+    if (!assets.hasStorage<Flora>() || !assets.hasStorage<FoliageMaterial>())
+        return out;
+    const auto& all = assets.getStorage<Flora>();
+    if (!species || species > all.items.size()) return out;
+    const auto& flora = all.get(species);
+    const auto& materials = assets.getStorage<FoliageMaterial>();
+    const auto& mature = Builder(flora, materials, 0, FloraStage::Mature).run();
+    if (mature.empty()) return out;
+    const FoliageMaterial* leaf = nullptr;
+    for (const auto& part : flora.parts) {
+        if (part.type == FloraPartType::Stem) continue;
+        const auto it = materials.indexByName.find(part.material);
+        if (it == materials.indexByName.end()) continue;
+        leaf = &materials.items[it->second];
+        if (part.type == FloraPartType::LeafClump) break;
+    }
+    if (!leaf) return out;
+    const auto cardIt =
+        materials.indexByName.find("foliage.billboard_broadleaf");
+    const auto* card = cardIt == materials.indexByName.end()
+                           ? leaf
+                           : &materials.items[cardIt->second];
+    const auto pack = [](Color3 c) { return c.packed(); };
+    const Color3 low = mix(leaf->palette.shade, leaf->palette.base, 0.5f);
+    const Color3 high = mix(leaf->palette.base, leaf->palette.tip, 0.25f);
+    const Color3 dry =
+        leaf->withered.empty() ? leaf->palette.dry : leaf->withered.front();
+    for (int i = 0; i < 3; ++i) {
+        const float angle = Pi * float(i) / 3.f;
+        const V3 side{std::cos(angle), 0, std::sin(angle)};
+        const auto base = uint16_t(out.mesh.vertices.size());
+        for (int row = 0; row < 2; ++row)
+            for (int col = 0; col < 2; ++col) {
+                const float s = col ? 1.f : -1.f;
+                const V3 n = normalize(side * (0.6f * s) + V3{0, 0.8f, 0});
+                FoliageVertex v{};
+                v.x = side.x * s;
+                v.y = row ? 1.f : 0.f;
+                v.z = side.z * s;
+                v.nx = n.x;
+                v.ny = n.y;
+                v.nz = n.z;
+                v.u = float(col);
+                v.v = row ? 0.f : 1.f;
+                v.layer = float(card->id - 1);
+                v.height = row ? 1.f : 0.f;
+                v.translucency = leaf->translucency;
+                v.hueJitter = leaf->hue_jitter;
+                v.valueJitter = leaf->value_jitter;
+                v.normalMode = 1;
+                v.color = pack(row ? high : low);
+                v.dry = pack(dry);
+                out.mesh.vertices.push_back(v);
+            }
+        out.mesh.indices.insert(out.mesh.indices.end(),
+                                {base, uint16_t(base + 1), uint16_t(base + 3),
+                                 base, uint16_t(base + 3), uint16_t(base + 2)});
+    }
+    out.mesh.height = 1;
+    out.mesh.radius = 1;
+    out.height = std::max(0.3f, mature.height);
+    out.radius = std::max(0.3f, mature.radius);
+    return out;
+}

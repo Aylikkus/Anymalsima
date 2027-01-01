@@ -31,6 +31,7 @@
 #include "states/gameplay_state.hpp"
 #include "weather_scene.hpp"
 #include "world/chunk/location_manager.hpp"
+#include "world/climate/world_clock.hpp"
 #include "world/editing/terrain_edit_tracker.hpp"
 #include "world/flora/flora_renderer.hpp"
 #include "world/grounded_probe.hpp"
@@ -44,7 +45,6 @@
 #include "world/sky/day_night.hpp"
 #include "world/sky/sky_height_map.hpp"
 #include "world/trees/tree_renderer.hpp"
-#include "world/climate/world_clock.hpp"
 #include "world/trees/tree_simulation.hpp"
 #include "world/weather/snow_settlement.hpp"
 #include "world/weather/weather_renderer.hpp"
@@ -1065,6 +1065,7 @@ int main(int argc, char** argv) {
             const auto chunkDrawn = [&](const ChunkCoord& c) {
                 return lod.drawsChunk(c) && chunks.hasUploadedMesh(c);
             };
+            flora.setTerrainLod(&lod);
             flora.setChunkDrawn(chunkDrawn);
             trees.setChunkDrawn(chunkDrawn);
             if (useVolumes) {
@@ -2112,6 +2113,7 @@ int main(int argc, char** argv) {
                         << " grass_bytes=" << flora.grassBytes()
                         << " grass_triangles=" << flora.grassTriangles()
                         << " plants=" << flora.drawnPlants()
+                        << " bush_billboards=" << flora.drawnBillboards()
                         << " plant_draws=" << flora.drawCalls()
                         << " plant_meshes=" << flora.meshCount()
                         << " plant_cpu_ms=" << flora.cpuMilliseconds()

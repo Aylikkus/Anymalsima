@@ -1422,7 +1422,9 @@ void ChunkManager::wantBillboards(std::vector<Vec2u> regions) {
 }
 
 void ChunkManager::dispatchBillboards() {
-    if (treeTable->empty() || terrainWorld.regions.empty()) return;
+    if (terrainWorld.regions.empty() ||
+        (treeTable->empty() && !floraTable->anyLarge()))
+        return;
     while (billboardJobs.size() < MaxBillboardJobs &&
            billboardWishNext < billboardWishes.size()) {
         const Vec2u region = billboardWishes[billboardWishNext++];
@@ -1435,14 +1437,35 @@ void ChunkManager::dispatchBillboards() {
             {region,
              pool.submit_task(
                  [world = &terrainWorld, assets = soilAssets, table = treeTable,
-                  region, seed = treeSeed, near = landmarksNear(region),
-                  overrides = overrides] {
+                  flora = floraTable, region, seed = treeSeed,
+                  floraSeed = floraSeed_, floraDay = floraDay,
+                  near = landmarksNear(region), overrides = overrides] {
                      const auto terrain =
                          TerrainNeighborhood::capture(*world, region, *assets);
-                     RegionTreesInput input{table.get(), &terrain, region, seed,
-                                            &near};
-                     input.overrides = overrides.get();
-                     return regionBillboards(input);
+                     RegionBillboards result;
+                     if (!table->empty()) {
+                         RegionTreesInput input{table.get(), &terrain, region,
+                                                seed, &near};
+                         input.overrides = overrides.get();
+                         result.trees = regionBillboards(input);
+                     }
+                     if (flora->anyLarge()) {
+                         FloraRegionBillboardsInput input{
+                             flora.get(), &terrain, region,
+                             floraSeed ^ floraEpochSalt(floraDay), floraSeed};
+                         result.flora = regionFloraBillboards(input);
+                         float low = INFINITY, high = -INFINITY;
+                         for (const auto& b : result.flora) {
+                             low = std::min(low, b.y);
+                             high = std::max(high, b.y);
+                         }
+                         if (!result.flora.empty()) {
+                             result.floraLow = low;
+                             result.floraHigh =
+                                 high + float(flora->maxHeight() + 1);
+                         }
+                     }
+                     return result;
                  },
                  BS::pr::low),
              overrides});
@@ -1965,8 +1988,7 @@ void ChunkManager::collect() {
         // A tree was removed meanwhile: the renderer asks again.
         if (job.overrides != overrides) continue;
         billboardSets[job.region] =
-            std::make_shared<const std::vector<TreeBillboard>>(
-                job.future.get());
+            std::make_shared<const RegionBillboards>(job.future.get());
         ++billboardRevision_;
     }
     dispatchBillboards();

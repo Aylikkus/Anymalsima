@@ -625,6 +625,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         sunLight.get());
     floraRenderer = std::make_unique<FloraRenderer>(
         *chunkManager, *context.assets, *this->world, *context.renderer);
+    floraRenderer->setTerrainLod(terrainLod.get());
     treeRenderer = std::make_unique<TreeRenderer>(
         *chunkManager, *context.assets, *this->world, *context.renderer,
         context.threadPool, quality.chunkRadius);

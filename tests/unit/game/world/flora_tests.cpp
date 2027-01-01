@@ -1,5 +1,8 @@
 #include <climits>
+#include <cmath>
+#include <compare>
 #include <set>
+#include <tuple>
 
 #include "flora_assets.hpp"
 #include "world/climate/world_clock.hpp"
@@ -238,6 +241,92 @@ TEST(flora_generation_borders) {
     const auto other = plantsOf(world, assets, table, 22, 22, {2, 2}, 100);
     const auto base = plantsOf(world, assets, table, 22, 22, {2, 2});
     CHECK(other.empty() || base.empty() || !(other[0].layer == base[0].layer));
+}
+
+TEST(flora_region_billboards_match_chunks) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    const auto world = meadowWorld();
+    const FloraSpeciesTable table(assets);
+    CHECK(table.anyLarge());
+    const auto terrain = TerrainNeighborhood::capture(world, {2, 2}, assets);
+    const Vec2u region{2, 2};
+    const auto billboards =
+        regionFloraBillboards({&table, &terrain, region, 99, 0});
+    CHECK(!billboards.empty());
+    for (const auto& b : billboards) {
+        const auto* rule = table.find(b.species);
+        CHECK(rule && rule->large);
+    }
+    // A second call is deterministic.
+    CHECK(regionFloraBillboards({&table, &terrain, region, 99, 0}) ==
+          billboards);
+    // Every large plant generated for the chunks of this region has the
+    // same billboard (positions quantized to the instance grid).
+    struct PlantKey {
+        uint8_t species;
+        float x, z;
+        int32_t birthDay;
+        uint16_t seed;
+        uint8_t rotation;
+        auto operator<=>(const PlantKey&) const = default;
+    };
+    std::vector<PlantKey> generated;
+    TerrainSampler sampler(terrain);
+    for (unsigned cz = region.y * 8; cz < region.y * 8 + 8; ++cz)
+        for (unsigned cx = region.x * 8; cx < region.x * 8 + 8; ++cx) {
+            const auto columns = TerrainSampler(terrain).columns(cx, cz);
+            int low = INT_MAX, high = INT_MIN;
+            for (const auto& c : columns.columns) {
+                low = std::min(low, c.surface_y);
+                high = std::max(high, c.surface_y);
+            }
+            for (int y = low / Chunk::SIZE_Y - 1; y <= high / Chunk::SIZE_Y + 1;
+                 ++y) {
+                auto layer = generateFlora(
+                    {&table, &terrain, &columns, {cx, unsigned(y), cz}, 99});
+                for (const auto& p : layer.instances) {
+                    const auto* rule = table.find(p.species);
+                    if (!rule || !rule->large) continue;
+                    generated.push_back(
+                        {p.species,
+                         float(double(cx) * Chunk::SIZE_X + p.localX()),
+                         float(double(cz) * Chunk::SIZE_Z + p.localZ()),
+                         p.birthDay, p.seed, p.rotation});
+                }
+            }
+        }
+    CHECK(generated.size() == billboards.size());
+    const auto generatedKey = [](const PlantKey& p) {
+        return std::tuple(p.species, p.birthDay, p.seed, p.rotation);
+    };
+    const auto billboardKey = [](const FloraBillboard& b) {
+        return std::tuple(b.species, b.birthDay, uint16_t(b.hash >> 16),
+                          uint8_t(b.hash >> 8));
+    };
+    std::sort(generated.begin(), generated.end(),
+              [&](const auto& a, const auto& b) {
+                  return generatedKey(a) < generatedKey(b);
+              });
+    std::vector<FloraBillboard> sorted = billboards;
+    std::sort(sorted.begin(), sorted.end(), [&](const auto& a, const auto& b) {
+        return billboardKey(a) < billboardKey(b);
+    });
+    for (size_t i = 0; i < sorted.size(); ++i) {
+        EQUAL(int(sorted[i].species), int(generated[i].species), "species");
+        CHECK(std::abs(sorted[i].x - generated[i].x) < .07f);
+        CHECK(std::abs(sorted[i].z - generated[i].z) < .07f);
+        EQUAL(sorted[i].birthDay, generated[i].birthDay, "birth day");
+    }
+    // The far billboard mesh is normalized and has the bush dimensions.
+    const auto& floras = assets.getStorage<Flora>();
+    const auto it = floras.indexByName.find("flora.round_bush");
+    CHECK(it != floras.indexByName.end());
+    const FloraMeshBuilder builder(assets);
+    const auto billboard = builder.buildBillboard(floras.items[it->second].id);
+    CHECK(!billboard.mesh.empty());
+    CHECK(billboard.height > .8f && billboard.radius > .8f);
+    CHECK(billboard.mesh.height == 1 && billboard.mesh.radius == 1);
 }
 
 TEST(flora_generation_wraps_seam) {
@@ -1139,6 +1228,16 @@ TEST(dense_grass_mesh) {
             CHECK(v.x == base.x && v.y == base.y && v.z == base.z && v.y > 0 &&
                   v.y < 1);
         }
+    }
+    // Far-field standing grass bands are broad, low-detail cards; their
+    // width is a fraction of the clump cell (scaled in grass.vert).
+    for (unsigned far = 0; far < 8; ++far) {
+        auto mesh = grass::mesh(
+            assets, grass::MeshFlag | (1u << 16) | (3u << 24) | (far << 27));
+        CHECK(!mesh.empty());
+        CHECK(mesh.vertices.front().translucency > 0 &&
+              mesh.vertices.front().translucency < .2f);
+        CHECK(mesh.indices.size() < near.indices.size());
     }
 }
 

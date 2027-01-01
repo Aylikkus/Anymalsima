@@ -12,6 +12,7 @@
 #include "world/flora/foliage_light.hpp"
 #include "world/generation/ground_cover_climate.hpp"
 #include "world/lighting/sun_shadows.hpp"
+#include "world/lod/region_visibility.hpp"
 #include "world/trees/tree_wood_lod.hpp"
 
 namespace {
@@ -28,77 +29,6 @@ constexpr uint64_t MeshLifetime = 600;
 constexpr Color3 BareGround{0.40f, 0.32f, 0.22f};
 constexpr float QuarterTurn = 1.57079632679f;
 
-struct RegionCandidate {
-    double distance = 0;  // tile distance from the eye to the region centre
-    Vec2u region{};
-};
-
-// Canonical regions whose trees can reach `range`, nearest first. A sphere
-// canonicalizes the signed ring through the joint seam rule, so the region
-// on the other side of an atlas seam is the rotated partner rather than the
-// independently X/Z-wrapped coordinate. The latter made crowns and
-// billboards disappear beside a seam while their wood blocks stayed drawn.
-std::vector<RegionCandidate> visibleRegions(const SurfaceTopology& topology,
-                                            const WorldWrap& wrap, double eyeX,
-                                            double eyeZ, double range,
-                                            int widthRegions, int heightRegions,
-                                            int tiles) {
-    std::vector<RegionCandidate> all;
-    const int64_t reach = int64_t(std::ceil(range / tiles)) + 1;
-    const double slack = tiles * 0.71;
-    if (topology.isSphere()) {
-        const int64_t ex = int64_t(std::floor(eyeX / tiles));
-        const int64_t ez = int64_t(std::floor(eyeZ / tiles));
-        for (int64_t dz = -reach; dz <= reach; ++dz)
-            for (int64_t dx = -reach; dx <= reach; ++dx) {
-                const int64_t sx = ex + dx, sz = ez + dz;
-                const RegionImage image = topology.canonicalRegion(sx, sz);
-                const Vec2u q{unsigned(image.canonicalX),
-                              unsigned(image.canonicalZ)};
-                const double cx = (double(sx) + 0.5) * tiles - eyeX;
-                const double cz = (double(sz) + 0.5) * tiles - eyeZ;
-                all.push_back({std::sqrt(cx * cx + cz * cz), q});
-            }
-    } else {
-        const int64_t ex = int64_t(
-            std::floor((wrap.enabled() ? wrap.wrapX(eyeX) : eyeX) / tiles));
-        const int64_t ez = int64_t(std::floor(eyeZ / tiles));
-        for (int64_t dz = -reach; dz <= reach; ++dz)
-            for (int64_t dx = -reach; dx <= reach; ++dx) {
-                int64_t rz = ez + dz;
-                int64_t rx = ex + dx;
-                if (wrap.wrapsZ())
-                    rz = wrap.wrapRegionZ(rz);
-                else if (rz < 0 || rz >= heightRegions)
-                    continue;
-                if (wrap.enabled())
-                    rx = wrap.wrapRegion(rx);
-                else if (rx < 0 || rx >= widthRegions)
-                    continue;
-                const double cx = wrap.deltaX((rx + 0.5) * tiles, eyeX);
-                const double cz = wrap.wrapsZ()
-                                      ? wrap.deltaZ((rz + 0.5) * tiles, eyeZ)
-                                      : (rz + 0.5) * tiles - eyeZ;
-                all.push_back({std::sqrt(cx * cx + cz * cz),
-                               Vec2u{unsigned(rx), unsigned(rz)}});
-            }
-    }
-    // One entry per canonical region, at its nearest signed image. Sorting
-    // first matters on a sphere: the orbifold covering can name the same
-    // canonical region at more than one nearby signed position.
-    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
-        return std::tie(a.distance, a.region.x, a.region.y) <
-               std::tie(b.distance, b.region.x, b.region.y);
-    });
-    std::vector<RegionCandidate> out;
-    std::unordered_set<Vec2u> seen;
-    for (const auto& candidate : all) {
-        if (candidate.distance - slack > range) continue;
-        if (!seen.insert(candidate.region).second) continue;
-        out.push_back(candidate);
-    }
-    return out;
-}
 }  // namespace
 
 TreeRenderer::TreeRenderer(ChunkManager& chunks, const IAssets& assets,
@@ -301,16 +231,20 @@ void TreeRenderer::gatherBillboards(double eyeX, double eyeZ, double range) {
     for (const auto& candidate : order) {
         const Vec2u region = candidate.region;
         const double d = candidate.distance;
-        // Inside 0.8 DistantEnd only meshes show (once the region's tree set
-        // is built); beyond the range none.
-        if (d + tiles * 0.71 < DistantEnd * 0.8 && chunks.hasTreeSet(region))
-            continue;
+        // Inside 0.8 DistantEnd only tree meshes show (once the region's tree
+        // set is built); beyond the range none. Near billboard sets are still
+        // requested for large-flora billboards (FloraRenderer reads them).
+        const bool treeBillboard =
+            !(d + tiles * 0.71 < DistantEnd * 0.8 && chunks.hasTreeSet(region));
         const auto set = chunks.billboards(region);
-        if (!set) wishes.push_back(region);
-        if (!set || set->empty()) continue;
+        if (!set) {
+            wishes.push_back(region);
+            continue;
+        }
+        if (!treeBillboard || set->trees.empty()) continue;
         BillboardRegion r{region, set, INFINITY, -INFINITY,
                           !chunks.hasTreeSet(region)};
-        for (const auto& b : *set) {
+        for (const auto& b : set->trees) {
             r.low = std::min(r.low, b.y);
             r.high = std::max(r.high, b.y + b.height * 2);
         }
@@ -394,7 +328,8 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
         const double share = std::clamp(
             std::pow(DistantEnd / std::max(d, double(DistantEnd)), 2), 0.1,
             1.0);
-        const size_t count = size_t(std::ceil(share * double(r.set->size())));
+        const auto& trees = r.set->trees;
+        const size_t count = size_t(std::ceil(share * double(trees.size())));
         const float boost = float(std::min(1.8, 1 / std::sqrt(share)));
         const double sign = turn ? -1.0 : 1.0;
         const double shift =
@@ -402,7 +337,7 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
         const double shiftZ =
             turn ? z0 + tiles + r.region.y * tiles : z0 - r.region.y * tiles;
         for (size_t i = 0; i < count; ++i) {
-            const auto& b = (*r.set)[i];
+            const auto& b = trees[i];
             const double age =
                 (today - b.birthDay) * soil_quality::growthRate(b.soilQuality);
             if (age <= 0 || age >= b.lifespan) continue;
@@ -552,7 +487,7 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
     drawn = calls = 0;
     instances.clear();
     collectMeshes();
-    if (chunks.treeSpecies().empty() ||
+    if ((chunks.treeSpecies().empty() && !chunks.floraSpecies().anyLarge()) ||
         !bgfx::isValid(assets.getFoliageAlbedoArray())) {
         cpuMs = 0;
         return;

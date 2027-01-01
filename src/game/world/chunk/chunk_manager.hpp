@@ -473,9 +473,15 @@ class ChunkManager {
     bool hasTreeSet(Vec2u region) const { return treeSets.contains(region); }
     // Increases whenever a region tree set is built or released.
     uint64_t treeSetsRevision() const { return treeSetsRevision_; }
-    // Far billboards of a region (regionBillboards), or null until built.
-    // Cached until releaseBillboards.
-    using BillboardSet = std::shared_ptr<const std::vector<TreeBillboard>>;
+    // Far billboards of a region (regionBillboards and large flora), or null
+    // until built. Cached until releaseBillboards.
+    struct RegionBillboards {
+        std::vector<TreeBillboard> trees;
+        std::vector<FloraBillboard> flora;
+        // Vertical extent of the large flora for region culling.
+        float floraLow = 0, floraHigh = 0;
+    };
+    using BillboardSet = std::shared_ptr<const RegionBillboards>;
     BillboardSet billboards(Vec2u region) const;
     // Regions whose billboards are wanted, nearest first: update() keeps
     // MaxBillboardJobs low-priority jobs busy building them.
@@ -921,7 +927,7 @@ class ChunkManager {
     std::unordered_map<Vec2u, BillboardSet> billboardSets;
     struct BillboardJob {
         Vec2u region;
-        std::future<std::vector<TreeBillboard>> future;
+        std::future<RegionBillboards> future;
         TreeOverridesPtr overrides;  // removed trees it left out
     };
     std::vector<BillboardJob> billboardJobs;

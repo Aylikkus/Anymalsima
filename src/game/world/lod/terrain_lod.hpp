@@ -27,11 +27,15 @@ struct Quality {
     float pixelError;     // projected error that splits a patch
     int materialMap;      // smooth patch material texels per side
     int chunkRadius;      // detailed voxel streaming and draw radius
+    // The distant grass canopy (terrain surface lift) stays visible out to
+    // here before fading out completely. It is just the coarse terrain
+    // surface, so the far field forms the landscape without blade meshes.
+    float grassLodDistance;
 };
 inline constexpr Quality Qualities[] = {
-    {64u << 20, 2u << 20, 4096, 128, 2.0f, 32, 4},   // Low
-    {128u << 20, 3u << 20, 6144, 192, 1.4f, 64, 6},  // Medium (2x budget)
-    {256u << 20, 4u << 20, 8192, 256, 1.0f, 64, 8},  // High (4x budget)
+    {64u << 20, 2u << 20, 4096, 128, 2.0f, 32, 4, 768},    // Low
+    {128u << 20, 3u << 20, 6144, 192, 1.4f, 64, 6, 1024},  // Medium
+    {256u << 20, 4u << 20, 8192, 256, 1.0f, 64, 8, 1400},  // High
 };
 inline constexpr int QualityCount = int(std::size(Qualities));
 inline constexpr int MaxChunkRadius = Qualities[QualityCount - 1].chunkRadius;
@@ -94,11 +98,26 @@ struct ColumnBands {
 };
 ColumnBands sampleBands(int cx, int cz, SurfaceSampler& sampler);
 
+// A far-field standing grass clump sampled on a coarse grid across a patch
+// (TerrainLod::GrassCells per side). Drawn instanced by FloraRenderer with
+// the grass program; the mesh is shared per band/variant and scaled to the
+// clump cell, so the far field reads as standing grass out to the preset's
+// grassLodDistance without individual blades near the eye.
+struct GrassClump {
+    float x = 0, y = 0, z = 0;  // patch-local (origin-relative) XZ, plant Y
+    float height = 0, coverage = 0;
+    float r = 1, g = 1, b = 1;
+    uint16_t seed = 0;
+    uint8_t species = 0, variant = 0;
+};
+inline constexpr int GrassCells = 8;
+
 struct Mesh : Geometry {
     Geometry water;
     LakeMeshSurface lakeSurface;
     bool provisionalWater = false;
     bool weatherAffectsWater = false;
+    std::vector<GrassClump> grass;
     // RG: surface material layer, BA: bare rock layer, little endian.
     std::vector<uint8_t> materials;
     int mapSize = 1;
@@ -113,7 +132,8 @@ struct Mesh : Geometry {
     float error = 0;
     size_t bytes() const {
         return Geometry::bytes() + water.bytes() + materials.size() +
-               covers.size() + waterLevels.size();
+               covers.size() + waterLevels.size() +
+               grass.size() * sizeof(GrassClump);
     }
 };
 using ErrorFn = std::function<float(const Patch&)>;

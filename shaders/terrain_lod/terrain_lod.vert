@@ -8,6 +8,8 @@ $output v_position, v_normal, v_layer, v_color0, v_cover, v_patch, v_surface_sun
 #include "../torus_sun.sh"
 
 SAMPLER2D(u_canopy_map, 10);
+// x = canopy fade start, y = canopy fade end (distance from the eye).
+uniform vec4 u_canopy_range;
 uniform vec4 u_detail_origin;
 uniform vec4 u_world_eye; // XZ repeat phase, world eye height, fog distance
 // xy = canonical patch origin, z = world width in tiles,
@@ -38,7 +40,7 @@ void main()
     if (a_texcoord1 >= -1.0 && a_tangent.z > 0.0) {
         vec2 atlas = mod(u_lod_sun_frame.xy + a_position.xz, vec2_splat(128.0));
         float gust = sin(dot(atlas, vec2(4.0, 3.0)) * 0.049087385 + u_world_water.x * 1.7);
-        float distanceFade = 1.0 - smoothstep(240.0, 640.0, length(v_position));
+        float distanceFade = 1.0 - smoothstep(u_canopy_range.x, u_canopy_range.y, length(v_position));
         float canopy = canopyLift(v_position.xz);
         vertex.y += canopy * a_tangent.z * distanceFade * (1.0 + 0.045 * gust);
     }
