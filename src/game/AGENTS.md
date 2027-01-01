@@ -194,14 +194,30 @@ carved. All coordinates stay canonical, queries use the topology's nearest
 images and owner enumeration, and slab queries return nothing outside a
 candidate's depth bounds. The planner stores no world-sized or saved state;
 its terrain callback is pure and thread-safe, and `worldCaveTerrain` is the
-macro region adapter until an exact terrain/hydrology callback replaces it.
+macro region adapter. Entrances use one per-region roll, with a lower chance
+on ordinary dry ground and a higher chance on hills, mountains, peaks and
+steep slopes.
 `world/generation/caves/cave_sampler.*` builds the solid cells to remove as
 per-column disjoint air intervals: roughened overlapping chambers with rock
 pillars/shelves, winding 2-4 tile passages, bounded-grade entrance routes and
 dead-end spurs, protected floors/headroom, a rock roof, wet-bed/bank and
 protected/lava/vent buffers, and topology-aware chunk/column fields. The
-sampler keeps only a bounded owner-shape cache and per-chunk 16x16 tables;
-step 5 still feeds the intervals into chunk generation and editing.
+sampler keeps only a bounded owner-shape cache and per-chunk 16x16 tables.
+`TerrainSampler::columns`, `LocationGenerator`, `ChunkManager` queries and
+`TerrainEditTracker` consume the same intervals, so streamed chunks, unloaded
+queries and saved edits agree on carved air. `World::ensureCaverns()` attaches
+`caves::Fields` for generator 96+ on create/load and in `GameplayState`;
+`WorldEntry` uses the carved mouth floor for spawn height.
+`world/lod/cave_mesh.*` and `StructureLod` render visible underground slabs:
+4-tile occupancy cells are flood-reachable from the camera, mouths and mined
+edits, inward rock faces are meshed at spacing 2/4 with T-junction overlap, and
+cave proxies share the structure upload budget with deferred retries and
+handoff to detailed chunks. `appendWalls` caches roof-aware sky and voxel
+block light in the proxy vertex colours consumed by `block.frag`; cave light
+sources refresh when `LightSourceRegistry` changes. `SurfaceSampler` refines
+surface patches only around entrance openings. The F3 `DEV_BUILD` panel's
+`Night vision` toggle feeds `u_viewer_vision` through `LightRenderer` and
+lifts dark surfaces before fog without changing light voxels or saves.
 
 The runtime `Reservoirs` ledger is created for a sphere and now has the full
 generated

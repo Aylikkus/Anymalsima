@@ -1,5 +1,6 @@
 #include "world/world.hpp"
 
+#include "world/generation/caves/cave_sampler.hpp"
 #include "world/topology/surface_topology.hpp"
 
 SurfaceTopology World::topology() const {
@@ -26,6 +27,12 @@ World::MemoryUsage World::memoryUsage() const {
         usage.rivers += uint64_t(river.mesh.capacity()) * sizeof(RiverVertex);
     }
     return usage;
+}
+
+void World::ensureCaverns() {
+    if (!caverns && generatorVersion >= WorldMeta::CavernVersion && width > 0 &&
+        height > 0 && !regions.empty())
+        caverns = std::make_shared<caves::Fields>(*this);
 }
 
 void World::update() {}

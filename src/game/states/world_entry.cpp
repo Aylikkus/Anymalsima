@@ -27,7 +27,12 @@ WorldEntry prepareWorldEntry(const World& world, const IAssets& assets,
         const TerrainSampler sampler(terrain);
         const int x = int(start.x);
         const int z = int(start.y);
-        const int ground = sampler.tileSurface(x, z);
+        int ground = sampler.tileSurface(x, z);
+        if (world.caverns) {
+            const auto air = world.caverns->column(x, z);
+            if (air.containsAir(ground))
+                ground = air.intervals[air.count - 1].minY - 1;
+        }
         result.startSurface =
             std::max(ground, sampler.water(x, z, ground).surfaceY);
     }

@@ -452,6 +452,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
             WorldMeta meta;
             meta.setStartTile(*tile);
             meta.worldDays = save_catalog::NewWorldStartDay;
+            world->ensureCaverns();
             entering = std::async(
                 std::launch::async,
                 [source = world, assets = this->context.assets, meta,

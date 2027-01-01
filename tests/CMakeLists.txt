@@ -925,7 +925,7 @@ endforeach()
 # The generated pin case builds a real hydrological world with landmarks.
 set_tests_properties(game.save.start_tile_generated_entry_samples_the_pin
     PROPERTIES TIMEOUT 60)
-foreach(case region_save_and_reload region_edit_persists region_shapes_persist
+foreach(case cavern_stream_edit_reload region_save_and_reload region_edit_persists region_shapes_persist
              region_reload_while_writing region_corrupt_file_regenerates
              region_unload_while_opening region_gradual_unload
              region_reload_while_unloading region_load_defers_while_unloading
@@ -1118,6 +1118,9 @@ endforeach()
 
 # Cavern planning (docs/handoff/caverns.md step 3).
 foreach(case cavern_plan_density_field_and_seed_stream
+             cavern_mesh_stacked_light_and_seal
+             cavern_mesh_production_seams
+             cavern_world_enables_fields_for_current_generator
              cavern_region_candidates_depth_ranges_and_ids
              cavern_connections_have_one_owner_across_seams
              cavern_chunk_query_skips_slabs_and_is_worker_independent

@@ -5,9 +5,10 @@ walk into a hillside, follow a narrow descent, and see a lit chamber open up
 beyond the detailed chunks. A second passage can cross overhead with solid rock
 between them, or break through into the same room.
 
-Keep cave generation behind a development switch until geometry, distant views,
-lighting and the Y=0–512 rendering checks pass together. The separate underworld
-below Y=0 stays outside this change.
+Cave generation shipped behind a development switch until geometry, distant
+views, lighting and the Y=0–512 rendering checks passed together; generator 96
+now enables it by default. The separate underworld below Y=0 stays outside this
+change.
 
 ## 1. Record the rendering baseline
 
@@ -108,8 +109,8 @@ direction. Chunk queries enumerate nearby owners even when the requested region
 has no local candidates, intersect candidate/connection bounds through nearest
 images and return only elements whose depth range overlaps the requested slab.
 `worldCaveTerrain` is the macro region adapter for planning against a generated
-map; step 4 can supply an exact terrain/hydrology callback and wet/protected
-filters without changing the planner.
+map; the planner accepts an exact terrain/hydrology callback and wet/protected
+filters without changing its planning rules.
 
 `cavern_plan_tests.cpp` covers both shapes with fixed seeds: seam continuity,
 dedicated seed streams, candidate depth/roof invariants and unique IDs,
@@ -177,16 +178,17 @@ rock roof (except chosen entrance openings), subtracts a five-tile solid
 buffer below wet beds and above water level within four horizontal tiles of
 any wet column (so dry rooms survive below deep sea beds while banks stay
 sealed), and clears columns within two tiles of protected structure, lava or
-vent flags. `worldCaveTerrain` now flags volcanic cone regions as lava/vent
-until an exact sampler adapter replaces the macro terrain callback.
+vent flags. `worldCaveTerrain` flips volcanic cone regions as lava/vent for region-scale
+planning; gameplay supplies exact terrain/hydrology to the sampler while the
+planner still uses the macro callback for candidate placement.
 `cavern_sampler_tests.cpp` exercises both topologies for disjoint/stacked
 intervals, roof bounds, a fixed-seed entrance descent to Y<=64, clearance /
 support / one-tile-step traversal, reached junctions and chambers, degree-one
 dead ends, wet-bed/bank protection and protected-site buffers, chunk/region/
 torus-wrap seams, signed aliases, repeated and 1/4-worker reversed queries.
-Chunk generation still does not consume the sampler; step 5 wires the same
-intervals into `LocationGenerator` and `columnBlock` and bumps the generator
-version.
+Chunk generation consumes the same intervals through
+`TerrainSampler::columns` and `LocationGenerator`; generator version 96 is the
+first cavern baseline.
 
 ## 5. Make gameplay and saves agree on the rock
 
@@ -206,6 +208,18 @@ version.
 **Check** walk down, mine a connection, seal another, place a lamp, unload,
 save and reload. Untouched caves must regenerate without becoming player edits.
 The changed route and lamp must persist.
+
+`TerrainSampler::columns` attaches each column's `CaveColumnAir`, clears soil,
+snow and surface shape where a mouth breaks the roof, and `LocationGenerator`
+opens carved cells as clean air without cover, liquid or residual shapes while
+keeping regional rock on exposed walls. `ChunkManager::generatedSurfaceY` and
+`TerrainEditTracker` read the same intervals for unloaded queries and deep
+slabs, including added structures and suppressed rock. Generator version 96
+(`CavernVersion`) is the new baseline. `cavern_stream_edit_reload` in
+`tests/integration/region_persistence_tests.cpp` checks the streamed baseline,
+rays and movement, mines a floor, seals a cell, places a lamp, unloads saves and
+reloads: untouched carved air regenerates without edits and the changed route
+and lamp persist.
 
 ## 6. Render cavern LODs in the first playable version
 
@@ -232,6 +246,20 @@ A distant lit wall must remain visible before its detailed chunk loads. Look
 back toward daylight and check for caps, cracks, duplicate faces and missing
 ceilings. Repeat while mining through a boundary.
 
+`world/lod/cave_mesh.*` implements the proxy path. `visibleCells` summarizes
+canonical chunks as 4x4x4 occupancy cells, marking exposed mouths with negative
+Y. `visibleWalls` floods cells reachable from the eye, mouths and excavated
+columns, and returns the slabs owning visible rock. `appendWalls` emits only
+rock-to-air faces, merging uniform rectangles at spacing 2 near the eye and 4
+farther away with a subpixel tangential overlap so T junctions do not crack.
+`SurfaceSampler::prepareMouths` identifies surface openings and refines their
+patches, while `terrain_lod` keeps the matching roof holes open.
+`StructureLod` rejects stale results, evicts the farthest cave proxies to stay
+within the shared GPU budget, defers what does not fit, and reselects when the
+eye enters a new 4-tile cell. Each slab hands over independently to its
+detailed chunk, so stacked rooms remain visible. `cavern_mesh_production_seams`
+checks inward-only faces across slab seams on both topologies.
+
 ## 7. Keep darkness and placed lights consistent
 
 Generate no cave light sources. Let existing daylight enter real openings.
@@ -249,6 +277,18 @@ light item or debug light on one level. Observe it from beyond the chunk
 radius, verify the other level stays dark, then remove it and reload. Check
 that an opening admits daylight and sealing it removes that contribution.
 
+`appendWalls` computes roof-aware sky with a depth-limited search to exterior
+cells followed by a reverse flood; exterior cells covered by structure
+additions above do not admit daylight. Emitters from `LightSourceRegistry`,
+including saved lights outside loaded chunks, feed the same
+`BlockLightPropagator::sample` flood used by detailed volumes with rock
+occluding light. Encoded sky, block light and chroma travel in the proxy vertex
+colour; `block.frag` decodes them for cave proxies tagged by negative U and
+layer, retaining depth cues, shadows and fog. `StructureLod::setCaveLights`
+refreshes affected slabs when the registry changes.
+`cavern_mesh_stacked_light_and_seal` verifies stacked rooms, a sealed roof, a
+shaft and a lamp reaching only the connected lower level on Torus and Sphere.
+
 ## 8. Add Night vision to the F3 dev panel
 
 Add a **Night vision** checkbox in `src/game/states/dev_panel.cpp` under
@@ -264,6 +304,17 @@ gameplay light queries or save the debug setting.
 **Check** toggle in a sealed room and walk across an LOD boundary. Compare
 light readings before and after. Switching off must restore the original
 darkness immediately. Build with `DEV_BUILD` off too.
+
+The F3 panel's `Night vision` checkbox lives under `ANYM_DEV_BUILD`, is owned
+by `GameplayState` (`nightVision`), stays set while the panel closes and resets
+when the state exits. `LightRenderer::setNightVision` supplies
+`u_viewer_vision` to surface shaders. `world_surface.sh` lifts only darkened
+shading before fog, retaining albedo contrast, normals and depth falloff; it
+covers detailed blocks, cave proxies, objects, foliage and water without
+reading or writing light voxels or saves. The uniform exists in release builds
+too; the release build compiles with the panel omitted. The cavern capture
+toggles night vision off, on, then off and checks that the restored frame
+matches the first one byte for byte.
 
 ## 9. Fix rendering defects from Y=0 through Y=512
 
@@ -293,6 +344,25 @@ focused regression and rerun the same route. Keep before/after captures and
 record any remaining defects. Block release on reproducible holes, popping
 that hides routes, false daylight, disappearing lights or water discontinuities.
 
+The `cavern` and `cavern_sphere` scenarios now attach `caves::Fields` to the
+real world, mine a Y=16 gallery with a blue lamp beyond the detail radius, and
+follow a production entrance descent from above Y=512 to below Y=502. They
+also sweep vertically in both directions with below/at/above offsets on every
+slab boundary, toggle night vision off/on/off, return to the mouth and dive
+through Y=256/128 to the Y=66 floor before resurfacing.
+`SMOKE_SETTLE_LIGHTING=1` drains extra diffuse updates during stationary
+captures without changing timed benchmark behavior.
+`tests/benchmarks/check_cavern_sweep.py` validates each CSV/PPM stop: complete
+bidirectional sweep, zero magenta gaps, the blue lamp across detail handoffs,
+the waterline, descent/mouth heights, deep dive and pixel-identical restored
+darkness. The Sphere fixture selects a real equatorial deep-ocean column
+because Sphere terrain is analytic rather than region-height driven. The final
+full sweeps passed every check: 240 stops on Torus Low and High, and 262 stops
+on Sphere Low and High. This pass also fixed two defects: entrance lookups now
+prefilter nearby planner mouths before building cave fields, and a terrain LOD
+split may spend the join reserve for one child when it has no evictable
+fallback, preventing a deep-descent upload deadlock.
+
 ## 10. Verify the release
 
 Add deterministic production-sampler and mesh tests under
@@ -304,6 +374,17 @@ routes alongside the results so each defect can be replayed.
 
 Enable caverns by default only after the walkable descent, lit distant room,
 night vision toggle, deep-water dive and rendering sweep pass together.
+
+Production create and load paths call `World::ensureCaverns()`, attaching
+`caves::Fields` for generator 96 and later; `prepareWorldEntry` uses a carved
+mouth floor when it samples the start surface. The old `ANYM_CAVERNS`
+development switch is gone and `DEV_BUILD` only hides the developer panel.
+Deterministic sampler, mesh, lighting and save tests live in
+`cavern_plan_tests.cpp`, `cavern_sampler_tests.cpp`, `lod_tests.cpp` and
+`region_persistence_tests.cpp` and are registered with CTest under the normal
+headless suite. The full `ctest --test-dir build --output-on-failure` suite
+passed all 1,241 tests, and the `DEV_BUILD=OFF` release target built
+successfully. GPU captures remain opt-in in `lod_render_smoke`.
 
 ## Follow-up work on underground water
 

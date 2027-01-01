@@ -378,10 +378,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     u_normal_array.initTexture("u_normal_array", 1,
                                context.assets->getMaterialNormalArray());
     this->world = std::move(world);
-#ifdef ANYM_DEV_BUILD
-    if (std::getenv("ANYM_CAVERNS"))
-        this->world->caverns = std::make_shared<caves::Fields>(*this->world);
-#endif
+    this->world->ensureCaverns();
     if (this->world->hydrology || this->world->isSphere()) {
         this->world->reservoirs = std::make_shared<Reservoirs>(
             this->world->hydrology, uint64_t(slot.meta.worldDays * 86400));
@@ -834,7 +831,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         const float centerZ = start.y;
 
         const int surface =
-            entry && entry->startSurface && !this->world->caverns
+            entry && entry->startSurface
                 ? *entry->startSurface
                 : chunkManager->generatedSurfaceY(unsigned(centerX),
                                                   unsigned(centerZ), true);

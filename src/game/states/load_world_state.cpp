@@ -129,6 +129,7 @@ void LoadWorldState::startLoading() {
     loading = std::async(std::launch::async, [slot = slots[*selected],
                                               assets = context.assets]() {
         auto world = save_catalog::readWorldMap(slot, assets);
+        world->ensureCaverns();
         auto entry = prepareWorldEntry(*world, *assets, slot.meta);
         return LoadedWorld{std::move(world), std::move(entry)};
     });

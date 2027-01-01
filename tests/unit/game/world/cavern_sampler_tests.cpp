@@ -14,6 +14,7 @@
 #include "world/generation/caves/cave_plan.hpp"
 #include "world/generation/caves/cave_sampler.hpp"
 #include "world/topology/surface_topology.hpp"
+#include "world/world.hpp"
 
 namespace {
 
@@ -764,4 +765,27 @@ TEST(cavern_sampler_seams_and_order_independence) {
             CHECK(torusSeam);
         }
     }
+}
+
+TEST(cavern_world_enables_fields_for_current_generator) {
+    World world{};
+    world.width = world.height = 2;
+    world.regions.resize(4);
+    for (int z = 0; z < 2; ++z)
+        for (int x = 0; x < 2; ++x) {
+            auto& region = world.regions[z * 2 + x];
+            region.coord = {unsigned(x), unsigned(z)};
+            region.land = LandType::PLAINS;
+            region.land_height_m = 420;
+            region.land_height_sea_m = 420 - SEA_LEVEL_Y;
+        }
+    world.generatorVersion = WorldMeta::CavernVersion - 1;
+    world.ensureCaverns();
+    CHECK(!world.caverns);
+    world.generatorVersion = WorldMeta::CavernVersion;
+    world.ensureCaverns();
+    CHECK(world.caverns);
+    const auto fields = world.caverns;
+    world.ensureCaverns();
+    CHECK(world.caverns == fields);
 }

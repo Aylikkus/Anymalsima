@@ -141,6 +141,8 @@ class World {
     std::shared_ptr<const GeneratedHydrology> hydrology;
     std::shared_ptr<Reservoirs> reservoirs;
     std::shared_ptr<const caves::Fields> caverns;
+    // Default gameplay construction; keeps saves and new worlds consistent.
+    void ensureCaverns();
     void update();
     bool isSphere() const { return shape == WorldShape::SphereOctahedral; }
     // Selects a shape and keeps the settings metadata in step.
