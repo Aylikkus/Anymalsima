@@ -448,11 +448,14 @@ void StructureLod::scanCaves(Vec3d eye) {
     while (!pendingColumns.empty() && scans.size() < 4) {
         const auto c = pendingColumns.back();
         pendingColumns.pop_back();
-        scans.emplace(c, pool.submit_task(
-                             [fields = world.caverns, c] {
-                                 return caves::wallSlabs(*fields, c.x, c.z);
-                             },
-                             BS::pr::low));
+        scans.emplace(
+            c, pool.submit_task(
+                   [source = &world, definitions = &assets, cache = inputs, c] {
+                       SurfaceSampler surface(*source, *definitions, cache);
+                       return caves::visibleCells(*source->caverns, c.x, c.z,
+                                                  surface);
+                   },
+                   BS::pr::low));
     }
 }
 
@@ -520,6 +523,16 @@ void StructureLod::update(Vec3d eye, const TileBox& fullDetail,
 void StructureLod::choose(Vec3d eye) {
     const std::array<int, 3> cell{int(eye.x) / 32, int(eye.y) / 32,
                                   int(eye.z) / 32};
+    if (world.caverns) {
+        // A new coarse cell can see a different tunnel around a corner.
+        const std::array<int, 3> focus{int(std::floor(eye.x / 4)),
+                                       int(std::floor(eye.y / 4)),
+                                       int(std::floor(eye.z / 4))};
+        if (focus != caveFocus) {
+            caveFocus = focus;
+            chosenFor.reset();
+        }
+    }
     if (snapshot == chosenFor && voxels == voxelsChosenFor &&
         cell == chosenCell)
         return;
@@ -561,25 +574,9 @@ void StructureLod::choose(Vec3d eye) {
             if (d > caveRadius * 16 + 16) return;
             if (listed.insert(c).second) candidates.push_back({c, float(d)});
         };
-        for (const auto& [_, slabs] : caveColumns)
-            for (auto c : slabs) considerCave(c);
-        if (snapshot)
-            for (const auto& [key, edit] : *snapshot)
-                for (const auto& [y, cells] : edit->removed)
-                    for (int dz = -1; dz <= 1; dz++)
-                        for (int dx = -1; dx <= 1; dx++)
-                            for (int dy = -1; dy <= 1; dy++) {
-                                if (std::abs(dx) + std::abs(dy) + std::abs(dz) >
-                                        1 ||
-                                    y + dy < 0 || y + dy >= Y_CHUNKS)
-                                    continue;
-                                considerCave(
-                                    topology
-                                        .canonicalChunk(int(key >> 32) + dx,
-                                                        y + dy,
-                                                        int(uint32_t(key)) + dz)
-                                        .canonical);
-                            }
+        for (auto c : caves::visibleWalls(topology, eye, caveRadius,
+                                          caveColumns, snapshot.get()))
+            considerCave(c);
         for (auto& [c, p] : proxies)
             if (listed.contains(c) != caveSlabs.contains(c))
                 p->staleRevision = ++revision;
@@ -606,6 +603,7 @@ void StructureLod::choose(Vec3d eye) {
         candidates.begin(), candidates.end(),
         [](const auto& a, const auto& b) { return a.distance < b.distance; });
     wanted.clear();
+    deferred.clear();
     std::unordered_set<ChunkCoord> keep;
     for (const auto& c : candidates) {
         wanted.push_back(c.coord);
@@ -653,11 +651,12 @@ void StructureLod::choose(Vec3d eye) {
     }
     // Submit uncovered surfaces before refreshes and replacements
     // which can still draw a retired parent.
-    std::stable_partition(wanted.begin(), wanted.end(), [&](ChunkCoord c) {
-        const auto it = proxies.find(c);
-        return (it == proxies.end() || !it->second->drawable) &&
-               !shadowedByRetired(c);
-    });
+    if (!world.caverns)
+        std::stable_partition(wanted.begin(), wanted.end(), [&](ChunkCoord c) {
+            const auto it = proxies.find(c);
+            return (it == proxies.end() || !it->second->drawable) &&
+                   !shadowedByRetired(c);
+        });
 }
 
 bool StructureLod::coveredByChunks(const ChunkCoord& c) const {
@@ -709,6 +708,7 @@ void StructureLod::collect() {
 void StructureLod::request() {
     for (const auto& coord : wanted) {
         if (jobs.size() >= MaxJobs) break;
+        if (deferred.contains(coord)) continue;
         auto& slot = proxies[coord];
         if (!slot) {
             slot = std::make_unique<Proxy>();
@@ -728,7 +728,9 @@ void StructureLod::request() {
         // needed until the player walks away (DrawnMargin chunks).
         if (!proxy.drawable && coveredByChunks(coord)) continue;
         // New proxies only while the budget has room; rebuilds always.
-        if (!proxy.drawable && residentOf(proxy) >= budgetOf(proxy)) continue;
+        if (!world.caverns && !proxy.drawable &&
+            residentOf(proxy) >= budgetOf(proxy))
+            continue;
         jobs.push_back({coord, revision, buildMesh(coord, voxels)});
     }
 }
@@ -912,7 +914,28 @@ size_t StructureLod::upload(IRenderer& renderer, size_t limit,
         // Coarse meshes reach the GPU merged (rebuildGroups), within the
         // same per-frame limit.
         if (!coarse && uploaded && uploaded + bytes > limit) break;
-        if (!proxy.drawable && residentOf(proxy) + bytes > budgetOf(proxy))
+        if (world.caverns && !proxy.voxels) {
+            // Keep the nearest walls resident. Reconsider discarded slabs
+            // on the next selection change, without blocking convergence.
+            for (auto i = wanted.rbegin();
+                 resident - proxy.bytes + bytes > budget &&
+                 i != wanted.rend() && *i != coord;
+                 ++i) {
+                auto victim = proxies.find(*i);
+                if (!caveSlabs.contains(*i) || victim == proxies.end() ||
+                    victim->second->voxels || !victim->second->bytes)
+                    continue;
+                resident -= victim->second->bytes;
+                deferred.insert(*i);
+                proxies.erase(victim);
+            }
+            if (resident - proxy.bytes + bytes > budget) {
+                deferred.insert(coord);
+                proxy.cpu.reset();
+                continue;
+            }
+        } else if (!proxy.drawable &&
+                   residentOf(proxy) + bytes > budgetOf(proxy))
             continue;
         if (coarse) {
             proxy.merged = std::move(proxy.cpu);
@@ -1071,6 +1094,7 @@ size_t StructureLod::backlog() const {
     return scans.size() + pendingColumns.size() + previews.size() +
            pendingStructures +
            std::count_if(wanted.begin(), wanted.end(), [&](const auto& c) {
+               if (deferred.contains(c)) return false;
                const auto it = proxies.find(c);
                if (it == proxies.end() || !it->second->drawable)
                    return !coveredByChunks(c);

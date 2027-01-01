@@ -4,34 +4,89 @@
 #include "world/save/chunk_codec.hpp"
 
 namespace caves {
-std::vector<ChunkCoord> wallSlabs(const Fields& fields, int cx, int cz) {
+std::vector<TilePos> visibleCells(const Fields& fields, int cx, int cz,
+                                  SurfaceSampler& surface) {
     const auto field = fields.chunk(cx, cz);
     if (field->empty()) return {};
-    const auto& topology = fields.planner().topology();
-    std::array<std::bitset<Y_CHUNKS>, 5> slabs{};
+    // Each bit represents a 4x4x4 cell containing at least one air tile.
+    // Negative Y encodes an exposed mouth. Conservatively retaining mixed
+    // cells keeps a one-tile passage open at this stage.
+    constexpr int count = WORLD_HEIGHT_Y / 4;
+    std::array<std::bitset<count>, 16> air{}, mouth{};
     for (int z = 0; z < 16; z++)
-        for (int x = 0; x < 16; x++)
-            for (auto a : field->column(cx * 16 + x, cz * 16 + z)) {
-                for (int y = (a.minY - 1) / 16;
-                     y <= std::min(Y_CHUNKS - 1, (a.maxY + 1) / 16); y++) {
-                    slabs[0].set(y);
-                    if (x == 0) slabs[1].set(y);
-                    if (x == 15) slabs[2].set(y);
-                    if (z == 0) slabs[3].set(y);
-                    if (z == 15) slabs[4].set(y);
-                }
+        for (int x = 0; x < 16; x++) {
+            const int i = z / 4 * 4 + x / 4;
+            const int wx = cx * 16 + x, wz = cz * 16 + z;
+            for (auto a : field->column(wx, wz)) {
+                for (int y = a.minY / 4; y <= a.maxY / 4; y++) air[i].set(y);
+                if (a.maxY >= SEA_LEVEL_Y && a.maxY == surface.height(wx, wz))
+                    mouth[i].set(a.maxY / 4);
             }
-    std::vector<ChunkCoord> result;
-    constexpr int dx[] = {0, -1, 1, 0, 0}, dz[] = {0, 0, 0, -1, 1};
-    for (int i = 0; i < 5; i++)
-        for (int y = 0; y < Y_CHUNKS; y++)
-            if (slabs[i].test(y))
-                result.push_back(
-                    topology.canonicalChunk(cx + dx[i], y, cz + dz[i])
-                        .canonical);
-    return result;
+        }
+    std::vector<TilePos> cells;
+    for (int i = 0; i < 16; i++)
+        for (int y = field->minY() / 4; y <= field->maxY() / 4; y++)
+            if (air[i][y])
+                cells.push_back({cx * 16 + i % 4 * 4,
+                                 mouth[i][y] ? -y * 4 : y * 4,
+                                 cz * 16 + i / 4 * 4});
+    return cells;
 }
 
+std::unordered_set<ChunkCoord> visibleWalls(
+    const SurfaceTopology& topology, Vec3d eye, int radius,
+    const std::unordered_map<ChunkCoord, std::vector<TilePos>>& columns,
+    const EditMap* edits) {
+    // Work in the signed chart. A line of sight through the four-tile grid
+    // can only move outwards on each axis. Allow one cell of backtracking
+    // near the viewer and seed exposed openings even when seen from outside.
+    std::unordered_set<TilePos> vacant;
+    std::deque<TilePos> queue;
+    const TilePos focus{int(std::floor(eye.x / 4)), int(std::floor(eye.y / 4)),
+                        int(std::floor(eye.z / 4))};
+    const auto add = [&](int x, int y, int z, bool seed) {
+        const auto p =
+            topology.nearestTileImage({x, y, z}, int(eye.x), int(eye.z))
+                .unwrapped;
+        TilePos q{int(std::floor(p.x / 4.)), y / 4, int(std::floor(p.z / 4.))};
+        int d = std::max({std::abs(q.x - focus.x), std::abs(q.z - focus.z),
+                          std::abs(q.y - focus.y)});
+        if (d > radius * 4 + 4) return;
+        if (vacant.insert(q).second && (seed || d <= 2)) queue.push_back(q);
+    };
+    for (const auto& [_, cells] : columns)
+        for (auto p : cells) add(p.x, std::abs(p.y), p.z, p.y < 0);
+    if (edits)
+        for (const auto& [key, edit] : *edits)
+            for (const auto& [y, cells] : edit->removed)
+                for (auto i : cells)
+                    add(int(key >> 32) * 16 + i % 16, y * 16 + i / 16 % 16,
+                        int(uint32_t(key)) * 16 + i / 256, true);
+    std::unordered_set<ChunkCoord> result;
+    while (!queue.empty()) {
+        const auto p = queue.front();
+        queue.pop_front();
+        const auto slab = [&](TilePos q) {
+            if (q.y < 0 || q.y >= WORLD_HEIGHT_Y / 4) return;
+            result.insert(topology
+                              .canonicalChunk(int(std::floor(q.x / 4.)),
+                                              q.y / 4,
+                                              int(std::floor(q.z / 4.)))
+                              .canonical);
+        };
+        slab(p);
+        for (const auto& d : voxel_light::Steps) {
+            TilePos q{p.x + d[0], p.y + d[1], p.z + d[2]};
+            slab(q);
+            if ((p.x - focus.x) * d[0] + (p.y - focus.y) * d[1] +
+                    (p.z - focus.z) * d[2] <
+                -1)
+                continue;
+            if (vacant.erase(q)) queue.push_back(q);
+        }
+    }
+    return result;
+}
 void appendWalls(ChunkMesh& mesh, ChunkCoord coord, const World& world,
                  SurfaceSampler& ground, const EditMap* edits, int spacing,
                  std::span<const LightSource> lights) {
@@ -236,8 +291,11 @@ void appendWalls(ChunkMesh& mesh, ChunkCoord coord, const World& world,
                             float p[3], n[3]{};
                             p[axis] = slice + (sign > 0);
                             n[axis] = sign;
-                            p[u] = a + ((corner & 1) ? w : 0);
-                            p[v] = b + ((corner & 2) ? h : 0);
+                            // Overlap T junctions by a subpixel along the
+                            // face only. Keep the solid plane exact.
+                            constexpr float pad = .001f;
+                            p[u] = a + ((corner & 1) ? w + pad : -pad);
+                            p[v] = b + ((corner & 2) ? h + pad : -pad);
                             mesh.vertices.push_back({p[0], p[1], p[2], n[0],
                                                      n[1], n[2], 0, 0, 0, -1, 2,
                                                      float(uint32_t(m) - 1),

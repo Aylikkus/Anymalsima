@@ -1432,7 +1432,8 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                         }
                         const float layer = wallLayer(y0);
                         int nextY = int(std::floor(y0)) + 1;
-                        while (nextY < top && !mouth &&
+                        while (nextY < top &&
+                               (!mouth || !sampler.hollow(mx, nextY, mz)) &&
                                wallLayer(nextY) == layer)
                             ++nextY;
                         quadWall(y0, std::min(top, float(nextY)), rim, layer,

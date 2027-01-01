@@ -13,6 +13,7 @@
 #include "world/climate/world_calendar.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/hydrology/surface_ice.hpp"
+#include "world/lod/cave_mesh.hpp"
 #include "world/lod/detail_coverage.hpp"
 #include "world/lod/lod_cover.hpp"
 #include "world/save/chunk_codec.hpp"
@@ -1894,4 +1895,127 @@ TEST(lod_camera_keeps_precision_at_far_world_corner) {
     // A float eye would round both positions to the same 1/64-tile value.
     CHECK(after[12] != before[12]);
     CHECK(after[14] != before[14]);
+}
+
+TEST(cavern_mesh_stacked_light_and_seal) {
+    test::Assets assets;
+    for (bool sphere : {false, true}) {
+        auto world = worldForLod(8, 8);
+        world.generatorVersion = WorldMeta::CavernVersion;
+        if (sphere) world.setShape(WorldShape::SphereOctahedral);
+        world.caverns = std::make_shared<caves::Fields>(world);
+        // Two excavations in the protected bottom slab cannot accidentally
+        // intersect procedural tunnels. The same lamp reaches both by
+        // Euclidean distance, but only the lower room by open paths.
+        auto build = [&](bool shaft, bool lamp, int spacing) {
+            auto edit = std::make_shared<ColumnEdit>();
+            edit->groundY.fill(430);
+            edit->waterY.fill(-1);
+            if (shaft) edit->groundY[ColumnEdit::index(4, 8)] = 1;
+            auto& holes =
+                edit->removed.emplace_back(0, std::vector<uint16_t>{}).second;
+            for (int z = 5; z < 11; z++)
+                for (int y : {2, 3, 4, 10, 11, 12})
+                    for (int x = 5; x < 11; x++)
+                        holes.push_back(Chunk::cell(x, y, z));
+            auto map = std::make_shared<EditMap>();
+            map->emplace(editKey(1, 1), edit);
+            SurfaceSampler surface(world, assets, nullptr, map);
+            std::vector<LightSource> lights;
+            if (lamp) {
+                auto& s = lights.emplace_back();
+                s.owner = LightSource::Owner::Entity;
+                s.position = {24.5, 3.5, 24.5};
+                s.emission.color = {1, .3f, .1f};
+            }
+            ChunkMesh mesh;
+            caves::appendWalls(mesh, {1, 0, 1}, world, surface, map.get(),
+                               spacing, lights);
+            CHECK(!mesh.vertices.empty());
+            int floor = 0, ceiling = 0, lit = 0, sky = 0;
+            for (auto v : mesh.vertices) {
+                if (v.ny > 0) ++floor;
+                if (v.ny < 0) ++ceiling;
+                if (v.tint & 255) ++sky;
+                if (v.tint & 0xff00) {
+                    // The lit lower chamber ends at 5. Tangential edges
+                    // overlap by .001, but horizontal planes stay exact.
+                    CHECK(v.y <= (v.ny ? 5.f : 5.001f));
+                    ++lit;
+                }
+            }
+            CHECK(floor && ceiling);
+            CHECK((lit > 0) == lamp);
+            CHECK((sky > 0) == shaft);
+            return mesh.vertices.size();
+        };
+        const auto fine = build(false, false, 1);
+        CHECK(build(false, false, 4) < fine);
+        build(false, true, 4);
+        build(true, false, 4);
+        CHECK(build(false, false, 1) == fine);
+    }
+}
+
+TEST(cavern_mesh_production_seams) {
+    test::Assets assets;
+    for (bool sphere : {false, true}) {
+        auto world = worldForLod(8, 8);
+        world.generatorVersion = WorldMeta::CavernVersion;
+        world.genSettings.seed = sphere ? 42 : 4242;
+        if (sphere) world.setShape(WorldShape::SphereOctahedral);
+        world.caverns = std::make_shared<caves::Fields>(world);
+        SurfaceSampler surface(world, assets);
+        bool tested = false;
+        for (int rz = 0; rz < 8 && !tested; rz++)
+            for (int rx = 0; rx < 8 && !tested; rx++)
+                for (auto n :
+                     world.caverns->planner().regionPlan(rx, rz).nodes) {
+                    if (n.kind != caves::CaveNodeKind::Chamber ||
+                        n.centerY > 350)
+                        continue;
+                    const int cx = int(n.x) / 16, cz = int(n.z) / 16;
+                    auto cells =
+                        caves::visibleCells(*world.caverns, cx, cz, surface);
+                    if (cells.empty()) continue;
+                    auto slabs = caves::visibleWalls(
+                        world.topology(), {n.x, double(n.centerY), n.z}, 9,
+                        {{{unsigned(cx), 0, unsigned(cz)}, cells}}, nullptr);
+                    CHECK(slabs.size() >= 2);
+                    size_t faces = 0;
+                    for (auto c : slabs) {
+                        ChunkMesh mesh;
+                        caves::appendWalls(mesh, c, world, surface, nullptr, 4);
+                        for (size_t i = 0; i < mesh.vertices.size(); i += 4) {
+                            const auto& a = mesh.vertices[i];
+                            const auto& b = mesh.vertices[i + 2];
+                            const double x = c.x * 16 + (a.x + b.x) * .5,
+                                         y = c.y * 16 + (a.y + b.y) * .5,
+                                         z = c.z * 16 + (a.z + b.z) * .5;
+                            // Adjacent coarse rectangles overlap at their
+                            // T junctions, never through the face normal.
+                            CHECK((a.nx ? a.x == b.x
+                                        : std::abs(a.x - b.x) > 1.f));
+                            CHECK((a.ny ? a.y == b.y
+                                        : std::abs(a.y - b.y) > 1.f));
+                            CHECK((a.nz ? a.z == b.z
+                                        : std::abs(a.z - b.z) > 1.f));
+                            auto isAir = [&](double t) {
+                                auto col = world.caverns->column(
+                                    int(std::floor(x + t * a.nx)),
+                                    int(std::floor(z + t * a.nz)));
+                                return col.containsAir(
+                                    int(std::floor(y + t * a.ny)));
+                            };
+                            CHECK(isAir(.5));
+                            CHECK(!isAir(-.5));
+                            ++faces;
+                        }
+                    }
+                    CHECK(faces > 0);
+                    tested = true;
+                    break;
+                }
+        CHECK(tested);
+    }
 }

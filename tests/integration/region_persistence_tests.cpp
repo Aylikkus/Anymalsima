@@ -13,6 +13,7 @@
 #include "world/save/region_store.hpp"
 #include "world/save/structures_codec.hpp"
 #include "world/save/terrain_edits_codec.hpp"
+#include "world/voxels/tile_raycast.hpp"
 
 namespace {
 
@@ -498,5 +499,91 @@ TEST(region_pieces_persist_across_wrapped_seam_and_rebase) {
         unload(s);
         s.store.flush();
         CHECK(s.store.failedWrites() == 0);
+    }
+}
+
+TEST(cavern_stream_edit_reload) {
+    const auto dir = scratch("cavern-reload");
+    auto world = flatWorld(8, 8);
+    world.genSettings = WorldGenSettings::fromSeed(4242);
+    world.generatorVersion = WorldMeta::CavernVersion;
+    world.caverns = std::make_shared<caves::Fields>(world);
+    TilePos feet{};
+    for (int z = 0; z < 8 && !feet.y; z++)
+        for (int x = 0; x < 8 && !feet.y; x++)
+            for (auto n : world.caverns->planner().regionPlan(x, z).nodes) {
+                if (n.kind != caves::CaveNodeKind::Chamber) continue;
+                auto air = world.caverns->column(int(n.x), int(n.z));
+                for (auto a : air)
+                    if (a.height() >= 5 && a.minY < 350 && a.minY % 16 >= 2 &&
+                        a.minY % 16 <= 12) {
+                        feet = {int(n.x), a.minY, int(n.z)};
+                        break;
+                    }
+            }
+    CHECK(feet.y);
+    const ChunkCoord c{unsigned(feet.x / 16), unsigned(feet.y / 16),
+                       unsigned(feet.z / 16)};
+    const Vec2u region{c.x / 8, c.z / 8};
+    const TilePos floor{feet.x, feet.y - 1, feet.z},
+        lamp{feet.x, feet.y + 2, feet.z};
+    const auto key = editKey(c.x, c.z);
+    {
+        Session s(world, dir);
+        s.locations.loadRegion(region, 0);
+        TerrainEdits edits;
+        WorldEditor editor(s.chunks, nullptr, s.assets.getStorage<Block>());
+        TerrainEditTracker tracker(s.chunks, edits);
+        tracker.watch(editor);
+        const auto& chunk = s.ready(c);
+        CHECK(!s.chunks.isEdited(c));
+        const auto columns = s.chunks.generatedColumns(c.x, c.z);
+        CHECK(columns);
+        for (int z = 0; z < 16; z++)
+            for (int x = 0; x < 16; x++)
+                for (int y = 0; y < 16; y++) {
+                    const auto& col = columns->columns[z * 16 + x];
+                    const int wy = int(c.y) * 16 + y;
+                    auto tile = chunk.cellAt(x, y, z);
+                    EQUAL(
+                        int(tile.tile.block_id),
+                        int(s.chunks.generatedTerrainBlock(c.x, c.z, col, wy)),
+                        "streamed baseline");
+                    if (col.carved(wy)) {
+                        CHECK(tile.tile.isAir() && !tile.tile.cover &&
+                              !tile.shape.code());
+                        CHECK(!tile.tile.liquidLevel);
+                    }
+                }
+        tracker.update();
+        CHECK(!edits.contains(key));
+        auto hit = castTileRay(s.chunks, feet.x + .5f, feet.y + 1.5f,
+                               feet.z + .5f, 0, -1, 0);
+        CHECK(hit && hit->ty == floor.y);
+        CHECK(editor.removeBlock(floor) == EditStatus::Applied);
+        CHECK(editor.placeBlock(feet, 2) == EditStatus::Applied);
+        CHECK(editor.placeBlock(lamp, 4) == EditStatus::Applied);
+        tracker.update();
+        CHECK(edits.contains(key));
+        auto data = terrain_edits_codec::encode(*edits.snapshot());
+        const auto edit = terrain_edits_codec::decode(data).columns.at(key);
+        CHECK(edit->suppresses(feet.x % 16, floor.y, feet.z % 16));
+        CHECK(edit->slab(c.y));
+        s.locations.saveAll(true);
+        s.store.flush();
+        CHECK(!s.store.failedWrites());
+        CHECK(!s.chunks.isRegistered(c));
+    }
+    world.caverns = std::make_shared<caves::Fields>(world);
+    {
+        Session s(world, dir);
+        s.locations.loadRegion(region, 0);
+        s.ready(c);
+        CHECK(s.chunks.isEdited(c));
+        CHECK(s.chunks.tileAt(floor.x, floor.y, floor.z)->isAir());
+        CHECK(s.chunks.tileAt(feet.x, feet.y, feet.z)->block_id == 2);
+        CHECK(s.chunks.tileAt(lamp.x, lamp.y, lamp.z)->block_id == 4);
+        CHECK(s.chunks.tileAt(feet.x, feet.y + 1, feet.z)->isAir());
+        CHECK(world.caverns->column(feet.x, feet.z).containsAir(feet.y));
     }
 }

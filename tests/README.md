@@ -165,22 +165,36 @@ cmake --build build --target lod_render_smoke
 build/tests/lod_render_smoke /tmp/capture 900 lights
 ```
 
-Cavern rendering baseline (`docs/handoff/caverns.md`, step 1): an excavated
-shaft and room exercises the bottom slab, stacked room, a lamp lit across an
-X chunk boundary, the surface lip, cliff undersides and the ocean. The route
-writes `.ppm` frames and a `.csv` with seed, topology, stop name, coordinates,
-view direction, time, terrain/light quality, detailed chunk count, underwater
-state and magenta gap count. `SMOKE_FULL_SWEEP=1` pauses just below, at and
-above every 16-tile boundary from Y=0 through Y=512; leave it unset for the
-coarser single-height sweep. `SMOKE_CAVERN_OCEAN=1` runs only the eight ocean
-viewpoints for a quick before/after water check.
+The cavern sweep exercises a mined shaft, stacked rooms, a blue lamp beyond
+the detail radius, and the surface lip and cliff. It follows a generated
+mountain entrance from above Y=512, toggles Night vision off/on/off, returns
+to the mouth and dives to Y=66. The world uses seed 0, height seed 1234 and
+feature seed 5678. Each stop writes a PPM and a CSV row with the camera,
+topology, time, quality, detailed draw count, underwater state, vision and
+magenta gap count. Keep each run in its own output prefix.
+
+Run these separately from CTest on a Vulkan display. The checker expects
+the full below/at/above sweep in both directions. It checks the blue light
+across detail transitions, the waterline, the descent and a pixel-identical
+return to darkness. Inspect the frames for other rendering defects.
 
 ```bash
-SMOKE_FULL_SWEEP=1 build/tests/lod_render_smoke /tmp/cavern-torus 40000 cavern
-SMOKE_TERRAIN=2 SMOKE_QUALITY=2 \
-  build/tests/lod_render_smoke /tmp/cavern-sphere 80000 cavern_sphere
-SMOKE_CAVERN_OCEAN=1 build/tests/lod_render_smoke /tmp/cavern-ocean 2500 cavern
+cmake --build build --target lod_render_smoke --parallel 8
+for scene in cavern cavern_sphere; do
+  for quality in 0 2; do
+    prefix="/tmp/$scene-$quality"
+    SMOKE_FULL_SWEEP=1 SMOKE_SETTLE_LIGHTING=1 \
+      SMOKE_TERRAIN=$quality SMOKE_QUALITY=$quality \
+      build/tests/lod_render_smoke "$prefix" 80000 "$scene" &&
+      python3 tests/benchmarks/check_cavern_sweep.py "$prefix.csv"
+  done
+done
 ```
+
+Omit `SMOKE_FULL_SWEEP` for the main slab heights only. Set
+`SMOKE_CAVERN_OCEAN=1` for just the dive or `SMOKE_CAVERN_DESCENT=1` for
+the walk and dive. `SMOKE_SETTLE_LIGHTING=1` pumps additional diffuse updates
+while paused. Leave it unset for frame timing comparisons.
 
 For directional shadows, set `SMOKE_SUN` to a local fraction of a day
 on the torus. Compare the same camera at 0.37 and 0.63. The crown and

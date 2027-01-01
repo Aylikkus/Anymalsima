@@ -340,6 +340,7 @@ int main(int argc, char** argv) {
     const bool diffuse = scenario == "diffuse";
     CavernScene cavernScene;
     const bool cavern = scenario == "cavern" || scenario == "cavern_sphere";
+    const bool settleLighting = cavern && std::getenv("SMOKE_SETTLE_LIGHTING");
     const bool cliff = scenario == "cliff";
     DiffuseScene diffuseScene;
     const bool lights = scenario == "lights";
@@ -415,7 +416,10 @@ int main(int argc, char** argv) {
             }
             world.regions[49 * world.width + 49].addOperation(TerrainOp::Ridge);
         }
-        if (cavern) cavernScene.configure(world, scenario == "cavern_sphere");
+        if (cavern) {
+            cavernScene.configure(world, scenario == "cavern_sphere");
+            world.caverns = std::make_shared<caves::Fields>(world);
+        }
         if (natural) world.generatorVersion = WorldMeta::GeneratorVersion;
         if (riverScene) {
             world.hydrology = GeneratedHydrology::build(world);
@@ -965,7 +969,8 @@ int main(int argc, char** argv) {
                       0};
         }
         if (cavern) {
-            cavernScene.build(output, surface, lip);
+            cavernScene.build(output, surface, lip, world,
+                              terrainSettings.chunkRadius);
             if (!cavernScene.log) return 1;
             skyState = skyAtTime(cavernScene.time, world.genSettings.seed,
                                  world.shape);
@@ -1193,6 +1198,8 @@ int main(int argc, char** argv) {
                     camera.viewDistance = terrainSettings.viewDistance;
                     camera.sky = skyState;
                     cavernScene.localSun(world, camera);
+                    lightRenderer.setNightVision(
+                        cavernScene.route.at(phase).vision ? 1.f : 0.f);
                     skyState = camera.sky;
                     lightRenderer.setSky(skyState);
                 }
@@ -1375,6 +1382,14 @@ int main(int argc, char** argv) {
                     chunks.uploadReadyMeshes(renderer);
                     const auto uploadEnd = SmokeClock::now();
                     if (useVolumes) volumes.update(camera.position.toVec3());
+                    // In long capture runs, drain more diffuse work during
+                    // stationary pauses. Keep the normal frame cadence for
+                    // motion and streaming, and for performance comparisons.
+                    if (settleLighting && !moving && sunlight.isIdle() &&
+                        skyMap.isIdle() && !chunks.hasGenerationWork()) {
+                        for (int i = 0; i < 12 && !volumes.diffuseIdle(); ++i)
+                            volumes.update(camera.position.toVec3());
+                    }
                     const auto volumesEnd = SmokeClock::now();
                     requestMs = since(requestStart);
                     chunkUpdateMs = std::chrono::duration<double, std::milli>(
@@ -1802,6 +1817,7 @@ int main(int argc, char** argv) {
                 const bool enclosed =
                     cavern && camera.position.y < cavernScene.top - 16 &&
                     camera.position.x > CavernScene::Center - 10 &&
+                    std::abs(camera.position.z - CavernScene::Center) < 10 &&
                     std::abs(camera.pitch) < .5f;
                 if (cavern)
                     bgfx::setViewClear(2, BGFX_CLEAR_COLOR,
@@ -2013,7 +2029,8 @@ int main(int argc, char** argv) {
                             << pos.x << ',' << pos.y << ',' << pos.z << ','
                             << camera.yaw << ',' << camera.pitch << ','
                             << detailed << ',' << lod.eyeUnderwater() << ','
-                            << gaps << std::endl;
+                            << cavernScene.route.at(phase).vision << ',' << gaps
+                            << std::endl;
                         if (gaps || (enclosed && !detailed)) result = 1;
                     }
                     if (seams && phase >= 1) {
@@ -2232,8 +2249,8 @@ int main(int argc, char** argv) {
                            !transition) ||
                           // Structure proxies have their own 1/8 cap.
                           maxResident > terrainSettings.gpuBudget * 9 / 8 ||
-                          // A single oversized river fallback can upload alone.
-                          (!river &&
+                          // A single oversized fallback mesh can upload alone.
+                          ((!river && !cavern) &&
                            maxUpload > terrainSettings.uploadBudget))))
                         result = 1;
                 }

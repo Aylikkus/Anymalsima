@@ -511,12 +511,13 @@ class StructureLod {
     // Wanted slabs, nearest first.
     std::vector<ChunkCoord> wanted;
     void scanCaves(Vec3d eye);
-    std::unordered_set<ChunkCoord> caveSlabs;
-    std::unordered_map<ChunkCoord, std::vector<ChunkCoord>> caveColumns;
-    std::unordered_map<ChunkCoord, std::future<std::vector<ChunkCoord>>> scans;
+    std::unordered_set<ChunkCoord> caveSlabs, deferred;
+    std::unordered_map<ChunkCoord, std::vector<TilePos>> caveColumns;
+    std::unordered_map<ChunkCoord, std::future<std::vector<TilePos>>> scans;
     ChunkCoord scanCentre{UINT_MAX, 0, 0};
     std::vector<ChunkCoord> pendingColumns;
     int caveRadius = 9;
+    std::array<int, 3> caveFocus{};
     uint64_t lightsVersion = 0;
     std::shared_ptr<const std::vector<LightSource>> caveLights;
     std::unordered_map<ChunkCoord, std::unique_ptr<Proxy>> proxies;

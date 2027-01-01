@@ -78,10 +78,30 @@ bool SurfaceSampler::mouthGrid(int x, int z) const {
 }
 void SurfaceSampler::prepareMouths(int x0, int z0, int x1, int z1) {
     if (!world.caverns) return;
+    // Only the entrance path can open a roof. Bound its endpoint,
+    // switchbacks and tube radius before requesting any 3D fields.
+    const auto& plan = world.caverns->planner();
+    const auto& topology = plan.topology();
+    constexpr int side = WorldWrap::RegionSize;
+    constexpr double reach = caves::tuning::EntranceInwardMax + 44 + 4;
+    std::vector<PointImage> starts;
+    for (int rz = z0 / side - 1; rz <= (z1 - 1) / side + 1; ++rz)
+        for (int rx = x0 / side - 1; rx <= (x1 - 1) / side + 1; ++rx) {
+            const auto r = topology.canonicalRegion(rx, rz);
+            for (const auto& n :
+                 plan.regionPlan(r.canonicalX, r.canonicalZ).nodes)
+                if (n.kind == caves::CaveNodeKind::Entrance)
+                    starts.push_back(topology.nearestPointImage(
+                        n.x, n.z, (x0 + x1) / 2, (z0 + z1) / 2));
+        }
+    if (starts.empty()) return;
     for (int z = z0 - 16; z < z1 + 16; z += 16)
         for (int x = x0 - 16; x < x1 + 16; x += 16) {
-            const auto c =
-                world.topology().canonicalChunk(x / 16, 0, z / 16).canonical;
+            if (std::ranges::none_of(starts, [&](const PointImage& p) {
+                    return std::hypot(p.x - x - 8, p.z - z - 8) < reach + 12;
+                }))
+                continue;
+            const auto c = topology.canonicalChunk(x / 16, 0, z / 16).canonical;
             const auto field = world.caverns->chunk(c.x, c.z);
             if (field->empty()) continue;
             for (int dz = 0; dz < 16; dz++)

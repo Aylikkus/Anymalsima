@@ -5,7 +5,12 @@
 
 namespace caves {
 // Slabs that can own a wall, including the rock across a chunk border.
-std::vector<ChunkCoord> wallSlabs(const Fields& fields, int cx, int cz);
+std::vector<TilePos> visibleCells(const Fields& fields, int cx, int cz,
+                                  SurfaceSampler& surface);
+std::unordered_set<ChunkCoord> visibleWalls(
+    const SurfaceTopology& topology, Vec3d eye, int radius,
+    const std::unordered_map<ChunkCoord, std::vector<TilePos>>& columns,
+    const EditMap* edits);
 
 // Only inward-facing terrain. Exterior terrain and added pieces have their
 // own render paths. Vertices are local to the slab owning the solid cell.
