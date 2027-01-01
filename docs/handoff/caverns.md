@@ -99,7 +99,7 @@ entrance and connection salts separately from `WorldGenSettings`' terrain
 seeds. Density is a two-scale fBm field in [0,1] evaluated through
 `SurfaceField`, so Torus periods repeat and Sphere values are continuous across
 wraps and face edges. Each canonical region lazily derives up to four chamber
-candidates, two junctions and one dry hillside entrance with packed stable IDs,
+candidates, two junctions and one dry entrance with packed stable IDs,
 Y bounds clamped to `MinCarveY` (16) through the roof/surface, and no stored
 state. Cross-region connections scan the nearby 5x5 owners, pick the nearest
 partner each way, are owned by the lexicographically smaller canonical region
@@ -124,6 +124,11 @@ cluster `(8,2)` with 7 nodes and empty `(8,0)`; Torus seed 20261212 has 36.1%,
 Those ratios are tuning baselines; no save sections or generator-version bump
 are needed until carving exists.
 
+An eligible dry region uses one entrance roll. The threshold is 10% on
+ordinary ground and 28% on hills, mountains, peaks and steep regional slopes.
+Retries only look for a safe position. Density, water, protected sites and
+clearance still limit the number of mouths that actually open.
+
 ## 4. Shape passages, chambers and deep entrances
 
 Build one sampler that answers which solid cells to remove. Return multiple
@@ -134,7 +139,7 @@ Use these initial dimensions as tuning values.
 | --- | --- | --- |
 | Narrow passage | Sweep a winding tube, typically 2–4 tiles wide, between junctions. Vary its radius and branch occasionally. | A character fits along the main route, with tighter side cracks allowed. |
 | Open cavern | Blend overlapping irregular chambers tens of tiles across. Leave pillars and shelves where rock survives. | One room spans several chunks and another sits above it. |
-| Deep entrance | Pick a dry exposed hillside or mountain face. Trace inward and downhill through bends and switchbacks to a deep junction. | Walk from outside into the deep network without digging or flying. |
+| Deep entrance | Pick any suitable dry site, favouring hills and mountains. Trace inward and downhill through bends and switchbacks to a deep junction. | Walk from outside into the deep network without digging or flying. |
 
 Use 3D noise to roughen walls around those shapes. Protect the main route's
 headroom and step height. Union intersecting passages, add occasional vertical
@@ -162,7 +167,7 @@ switchbacks, plus a dry entrance route. The path builder resamples a winding
 or coiled curve at one-tile spacing with floor grade at most 0.40, guaranteeing
 at most one-tile steps; corridor height stays at least 3 tiles and main-route
 floor tiles are protected from being carved away by another shape. Entrance
-routes start at the hillside mouth, head inward, bend/switchback to a deep
+routes start at the surface mouth, head inward, bend/switchback to a deep
 anchor, open the roof only where the shallow cut lacks a four-tile roof, and
 then join the local node graph. Entrance/passage noise uses `CaveNoise`:
 periodic 3D value noise on Torus and direction-derived 3D noise on Sphere.

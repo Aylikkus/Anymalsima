@@ -14,7 +14,7 @@
 // answers one canonical column at a time with a compact list of disjoint air
 // intervals, so stacked rooms, floors and ceilings survive. Shapes are built
 // from nodes, local links, owned cross-region connections, dead-end spurs and
-// walkable hillside entrance routes. Chunk fields hold only the 16x16 columns
+// walkable surface entrance routes. Chunk fields hold only the 16x16 columns
 // of one chunk and the shapes overlapping it; there is never a world-sized
 // voxel field.
 namespace caves {

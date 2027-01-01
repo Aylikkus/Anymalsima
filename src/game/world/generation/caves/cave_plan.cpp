@@ -285,10 +285,10 @@ CaveRegionPlan CavePlanner::buildRegionPlan(int64_t regionX,
         addNode(node);
     }
 
-    // Entrances: at most one dry hillside mouth per region, descending toward
+    // Entrances: at most one dry mouth per region, descending toward
     // a deep anchor. Try several deterministic positions before giving up.
     const double entranceRoll = unitHash(seeds_.entrance, rx, rz, 1);
-    if (!plan.nodes.empty() && entranceRoll < tuning::EntranceChance) {
+    if (!plan.nodes.empty() && entranceRoll < tuning::HillsideEntranceChance) {
         for (int attempt = 0; attempt < tuning::EntranceTries; ++attempt) {
             double x = 0, z = 0;
             const double u =
@@ -303,7 +303,7 @@ CaveRegionPlan CavePlanner::buildRegionPlan(int64_t regionX,
             const CaveColumn column =
                 terrain_(int64_t(std::floor(x)), int64_t(std::floor(z)));
             if (columnBlocked(column) || column.waterTopY >= 0 ||
-                !column.hillside)
+                (!column.hillside && entranceRoll >= tuning::EntranceChance))
                 continue;
             const int top = column.surfaceY - RoofKeep;
             if (top - MinCarveY < 16) continue;

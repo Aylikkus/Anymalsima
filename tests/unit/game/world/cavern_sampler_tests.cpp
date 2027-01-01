@@ -305,6 +305,28 @@ TEST(cavern_sampler_disjoint_intervals_stacked_rooms_and_roof) {
 }
 
 TEST(cavern_sampler_entrance_descent_junction_and_dead_ends) {
+    // Keep the regional roll and candidate positions fixed. Uplands get
+    // additional mouths, and a flat dry site still reaches the surface.
+    for (bool sphere : {false, true}) {
+        auto plains = plannerFor(sphere, 32, 4242, [](int64_t, int64_t) {
+            caves::CaveColumn c;
+            c.surfaceY = 420;
+            c.waterTopY = -1;
+            return c;
+        });
+        auto hills = plannerFor(sphere, 32, 4242, flatTerrain());
+        const auto low = entranceNodes(plains);
+        const auto high = entranceNodes(hills);
+        CHECK(!low.empty() && high.size() > low.size());
+        for (auto& n : low)
+            CHECK(std::ranges::any_of(high, [&](const auto& h) {
+                return n.id == h.id && n.x == h.x && n.z == h.z;
+            }));
+        caves::CaveSampler sampler(plains);
+        FieldCache cache(sampler);
+        CHECK(!mouthStarts(sampler, cache, low.front()).empty());
+    }
+
     // A descending entrance reaches the lowest Y band on a fixed seed.
     {
         auto planner = plannerFor(false, 8, 4242, flatTerrain(128));

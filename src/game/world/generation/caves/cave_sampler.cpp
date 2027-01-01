@@ -510,8 +510,7 @@ struct CaveSampler::Impl {
         const int64_t mouthX = int64_t(std::floor(node.x));
         const int64_t mouthZ = int64_t(std::floor(node.z));
         const CaveColumn mouth = terrainAtCanonical(mouthX, mouthZ);
-        if (blockedColumn(mouth) || mouth.waterTopY >= 0 || !mouth.hillside)
-            return info;
+        if (blockedColumn(mouth) || mouth.waterTopY >= 0) return info;
         const int surfaceY = std::clamp(mouth.surfaceY, 0, WORLD_HEIGHT_Y - 1);
         if (surfaceY <= MinCarveY + 20) return info;
 
@@ -1412,12 +1411,9 @@ struct Fields::State {
               const auto water = terrain.water(x, z, y);
               const auto volcano = terrain.volcanoAt(x, z);
               return CaveColumn{
-                  y,
-                  water.wet() ? water.topTile() : -1,
+                  y, water.wet() ? water.topTile() : -1,
                   terrain.cliff(x, z).present || terrain.glacierAt(x, z),
-                  volcano.lavaTopY >= 0,
-                  volcano.vent,
-                  true};
+                  volcano.lavaTopY >= 0, volcano.vent};
           }) {}
     struct Probe {
         TerrainNeighborhood data;

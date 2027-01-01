@@ -60,8 +60,7 @@ struct CaveColumn {
     // carving can never expose lava, a vent or a protected structure site.
     bool lava = false;
     bool vent = false;
-    // A dry exposed hillside or mountain face where a walking entrance may be
-    // considered. Formation shape and exact clearance are decided in step 4.
+    // Slopes get a higher entrance chance. Dry flat ground is eligible too.
     bool hillside = false;
 };
 
@@ -196,7 +195,8 @@ inline constexpr double JunctionRadiusMax = 8.0;
 inline constexpr double JunctionVerticalMin = 3.0;
 inline constexpr double JunctionVerticalMax = 6.0;
 
-inline constexpr double EntranceChance = 0.28;
+inline constexpr double EntranceChance = 0.10;
+inline constexpr double HillsideEntranceChance = 0.28;
 inline constexpr int EntranceTries = 4;
 inline constexpr double EntranceDensityThreshold = 0.60;
 inline constexpr int EntranceDeepMin = 48;
