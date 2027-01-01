@@ -43,6 +43,10 @@ class LightRenderer {
     // Bind the current regional field before submitting queued world draws.
     void setRain(const Camera::WeatherMap& map);
 
+    // Presentation only. Each viewer can supply an ability strength.
+    void setNightVision(float strength) {
+        vision.setVec4({std::clamp(strength, 0.f, 1.f), 0, 0, 0});
+    }
     void setSky(const SkyState& sky) {
         sun.setVec4(sky.sun);
         localSun.setVec4(sky.localSun);
@@ -97,7 +101,7 @@ class LightRenderer {
     ShaderProperty rainMap, rainGrid, rainLimits, rainPhase;
     ShaderProperty lights;
     ShaderProperty info;
-    ShaderProperty sun;
+    ShaderProperty sun, vision;
     ShaderProperty localSun;
     // x = world width in tiles, y = 1 sphere / 2 torus / 0 unbound.
     // Programs that compute the local sun per vertex (foliage, items) use it

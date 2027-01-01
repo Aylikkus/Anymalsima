@@ -4,6 +4,7 @@
 // Including programs declare u_texture_array and u_normal_array (the normal
 // array uses the same layer index as the albedo array), u_shadow_atlas
 // (shadow_sampling.sh), u_lod_light_map and u_sky_occlusion.
+uniform vec4 u_viewer_vision; // X = viewer night vision, 0..1
 uniform vec4 u_world_eye; // XZ repeat phase, world eye height, fog distance
 // x = flow time in seconds, y = near-plane waterline, z = debug LOD edges, w = sphere.
 uniform vec4 u_world_water;
@@ -655,6 +656,15 @@ vec3 surfaceLight(vec3 position, vec3 geometric, vec3 normal, vec3 albedo, vec2 
                               * (SURFACE_AMBIENT + SURFACE_DIFFUSE * toward))
                + far;
     vec3 lit = max(sky, min(block, vec3_splat(1.0)));
+    // Preserve bright areas, normal relief and the silhouette of recesses.
+    // Each surface pass still applies its normal air or water fog afterward.
+    if (u_viewer_vision.x > 0.0) {
+        vec3 view = -position / max(length(position), 0.001);
+        float facing = max(dot(view, normal), 0.0);
+        float depth = 1.0 / (1.0 + 0.007 * length(position));
+        float lift = (0.34 + 0.24 * facing + 0.11 * geometric.y) * depth;
+        lit = max(lit, vec3(0.87, 1.0, 0.96) * lift * u_viewer_vision.x);
+    }
     return albedo * max(lit, vec3_splat(SURFACE_MIN_LIGHT));
 }
 vec3 surfaceLight(vec3 position, vec3 geometric, vec3 normal, vec3 albedo, vec2 light,

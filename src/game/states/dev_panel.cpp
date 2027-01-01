@@ -489,6 +489,7 @@ void DevPanel::build() {
     }
     ImGui::Separator();
 
+    ImGui::Checkbox("Night vision", &owner.nightVision);
     // While pinned, only pointer input that lands on the panel reaches these
     // controls; keys reach them while a text field is active.
     if (ImGui::BeginTabBar("##dev-tabs")) {

@@ -40,6 +40,7 @@ LightRenderer::LightRenderer(IRenderer& renderer, int quality)
       sunMaps(std::make_unique<SunShadows>(quality)) {
     lights.initVec4Array("u_lights", MaxLights * 4);
     info.initVec4("u_light_info", {0, 0, 0, 0});
+    vision.initVec4("u_viewer_vision", {});
     sun.initVec4("u_sky_sun", SkyState{}.sun);
     localSun.initVec4("u_sky_local_sun", SkyState{}.localSun);
     sphereSun.initVec4("u_sphere_sun", {0, 0, 0, 0});
@@ -287,6 +288,7 @@ void LightRenderer::appendUniforms(std::vector<ShaderProperty*>& uniforms,
                     {&rainMap, &rainGrid, &rainLimits, &rainPhase});
     uniforms.push_back(&lights);
     uniforms.push_back(&info);
+    uniforms.push_back(&vision);
     uniforms.push_back(&sun);
     uniforms.push_back(&localSun);
     if (block) uniforms.push_back(&sphereSun);

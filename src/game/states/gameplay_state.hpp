@@ -336,6 +336,9 @@ class GameplayState : public IGameState {
     // is over the panel.
     uint8_t buildBlockId = 0;
     std::optional<TileRaycastHit> inspectTarget;
+#ifdef ANYM_DEV_BUILD
+    bool nightVision = false;
+#endif
     bool devPanelOpen = false;
     // Visible while the world stays playable. Pointer events over the panel,
     // and typing in its text fields, still go to the panel.

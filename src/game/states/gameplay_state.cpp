@@ -3904,6 +3904,9 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
             weather.cloudCover, weather.visualDensity, weather.snowFraction,
             float(std::fmod(weatherVisualDays * 24.0, 100000.0))};
         camera.sky.cloudDrift = cloudDrift.offset;
+#ifdef ANYM_DEV_BUILD
+        lightRenderer->setNightVision(nightVision ? 1.f : 0.f);
+#endif
         lightRenderer->setSky(camera.sky);
         lightRenderer->update(*lightSources, camera, world->topology(), now);
         lightRenderer->setSkyOcclusion(skyMap->skyOcclusion());
