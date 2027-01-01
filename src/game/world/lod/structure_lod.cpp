@@ -7,6 +7,7 @@
 #include <unordered_set>
 
 #include "core/profiling.hpp"
+#include "world/lod/cave_mesh.hpp"
 #include "world/save/chunk_codec.hpp"
 
 StructureLod::StructureLod(const World& world, IAssets& assets,
@@ -23,6 +24,7 @@ StructureLod::StructureLod(const World& world, IAssets& assets,
       viewDistance(viewDistance) {}
 
 StructureLod::~StructureLod() {
+    for (auto& [_, job] : scans) job.wait();
     for (auto& job : previews)
         if (job.future.valid()) job.future.wait();
     for (auto& job : jobs) {
@@ -404,15 +406,66 @@ size_t StructureLod::voxelSlabCount(int level) const {
         [&](const auto& v) { return levelOf(v.first) == level; }));
 }
 
+void StructureLod::scanCaves(Vec3d eye) {
+    using namespace std::chrono_literals;
+    if (!world.caverns) return;
+    const auto topology = world.topology();
+    const auto centre = topology
+                            .canonicalChunk(int(std::floor(eye.x / 16)), 0,
+                                            int(std::floor(eye.z / 16)))
+                            .canonical;
+    if (centre != scanCentre) {
+        scanCentre = centre;
+        pendingColumns.clear();
+        std::unordered_set<ChunkCoord> keep;
+        for (int r = caveRadius; r >= 0; --r)
+            for (int z = -r; z <= r; z++)
+                for (int x = -r; x <= r; x++) {
+                    if (std::max(std::abs(x), std::abs(z)) != r ||
+                        x * x + z * z > caveRadius * caveRadius)
+                        continue;
+                    auto c = topology
+                                 .canonicalChunk(int(centre.x) + x, 0,
+                                                 int(centre.z) + z)
+                                 .canonical;
+                    if (keep.insert(c).second && !caveColumns.contains(c) &&
+                        !scans.contains(c))
+                        pendingColumns.push_back(c);
+                }
+        std::erase_if(caveColumns,
+                      [&](const auto& e) { return !keep.contains(e.first); });
+        chosenFor.reset();
+    }
+    for (auto it = scans.begin(); it != scans.end();) {
+        if (it->second.wait_for(0s) != std::future_status::ready) {
+            ++it;
+            continue;
+        }
+        caveColumns[it->first] = it->second.get();
+        it = scans.erase(it);
+        chosenFor.reset();
+    }
+    while (!pendingColumns.empty() && scans.size() < 4) {
+        const auto c = pendingColumns.back();
+        pendingColumns.pop_back();
+        scans.emplace(c, pool.submit_task(
+                             [fields = world.caverns, c] {
+                                 return caves::wallSlabs(*fields, c.x, c.z);
+                             },
+                             BS::pr::low));
+    }
+}
+
 void StructureLod::edited(uint64_t column) {
     ++revision;
     const int cx = int(column >> 32), cz = int(uint32_t(column));
-    for (auto& [coord, proxy] : proxies)
-        if (levelOf(coord) == 0 &&
-            std::abs(world.wrap().deltaChunk(coord.x, cx)) +
-                    std::abs(int(coord.z) - cz) <=
-                1)
+    for (auto& [coord, proxy] : proxies) {
+        if (levelOf(coord) != 0) continue;
+        const auto p =
+            world.topology().nearestChunkImage(coord, cx, cz).unwrapped;
+        if (std::abs(p.x - cx) + std::abs(p.z - cz) <= 1)
             proxy->staleRevision = revision;
+    }
     // Force a new selection: the slab set of this column may have changed.
     chosenFor = nullptr;
 }
@@ -432,6 +485,7 @@ void StructureLod::update(Vec3d eye, const TileBox& fullDetail,
     planStructures(eye, fullDetail);
     requestStructures();
     collect();
+    scanCaves(eye);
     choose(eye);
     request();
 }
@@ -466,6 +520,44 @@ void StructureLod::choose(Vec3d eye) {
             {coord, float(std::hypot(x0 + half - eye.x, cy - eye.y,
                                      z0 + half - eye.z))});
     };
+    if (world.caverns) {
+        const auto topology = world.topology();
+        const auto considerCave = [&](ChunkCoord c) {
+            const auto p =
+                topology
+                    .nearestChunkImage(c, int(std::floor(eye.x / 16)),
+                                       int(std::floor(eye.z / 16)))
+                    .unwrapped;
+            const auto d =
+                std::hypot(p.x * 16 + 8 - eye.x, c.y * 16 + 8 - eye.y,
+                           p.z * 16 + 8 - eye.z);
+            if (d > caveRadius * 16 + 16) return;
+            if (listed.insert(c).second) candidates.push_back({c, float(d)});
+        };
+        for (const auto& [_, slabs] : caveColumns)
+            for (auto c : slabs) considerCave(c);
+        if (snapshot)
+            for (const auto& [key, edit] : *snapshot)
+                for (const auto& [y, cells] : edit->removed)
+                    for (int dz = -1; dz <= 1; dz++)
+                        for (int dx = -1; dx <= 1; dx++)
+                            for (int dy = -1; dy <= 1; dy++) {
+                                if (std::abs(dx) + std::abs(dy) + std::abs(dz) >
+                                        1 ||
+                                    y + dy < 0 || y + dy >= Y_CHUNKS)
+                                    continue;
+                                considerCave(
+                                    topology
+                                        .canonicalChunk(int(key >> 32) + dx,
+                                                        y + dy,
+                                                        int(uint32_t(key)) + dz)
+                                        .canonical);
+                            }
+        for (auto& [c, p] : proxies)
+            if (listed.contains(c) != caveSlabs.contains(c))
+                p->staleRevision = ++revision;
+        caveSlabs = listed;
+    }
     if (voxels)
         for (const auto& [coord, slab] : *voxels)
             if (!slab.enclosed) consider(coord);
@@ -575,6 +667,9 @@ void StructureLod::collect() {
             auto it = proxies.find(job.slab);
             if (it == proxies.end()) continue;
             auto& proxy = *it->second;
+            if (job.revision < proxy.staleRevision ||
+                job.revision < proxy.builtRevision)
+                continue;
             if (proxy.cpu && proxy.cpuRevision >= job.revision) continue;
             proxy.cpu = std::move(mesh);
             proxy.cpuRevision = job.revision;
@@ -599,6 +694,8 @@ void StructureLod::request() {
             std::any_of(jobs.begin(), jobs.end(), [&](const auto& j) {
                 return j.slab == coord && j.revision >= proxy.staleRevision;
             });
+        if (proxy.cpu && proxy.cpuRevision < proxy.staleRevision)
+            proxy.cpu.reset();
         if (current || building) continue;
         // Its real chunk is drawn, well inside the detail box: no proxy
         // needed until the player walks away (DrawnMargin chunks).
@@ -611,8 +708,17 @@ void StructureLod::request() {
 
 std::future<ChunkMesh> StructureLod::buildMesh(
     ChunkCoord coord, std::shared_ptr<const VoxelSlabs> merged) {
+    const bool walls = caveSlabs.contains(coord);
+    const auto image = walls ? world.topology().nearestChunkImage(
+                                   coord, scanCentre.x, scanCentre.z)
+                             : ChunkImage{};
+    const int spacing =
+        walls && std::hypot(double(image.unwrapped.x) - scanCentre.x,
+                            double(image.unwrapped.z) - scanCentre.z) < 5
+            ? 2
+            : 4;
     return pool.submit_task(
-        [coord, level = levelOf(coord), edits = snapshot,
+        [coord, walls, spacing, level = levelOf(coord), edits = snapshot,
          merged = std::move(merged), mesher = mesher, source = &world,
          definitions = &assets, shared = inputs] {
             ANYM_PROFILE_ZONE_NAMED("Worker/Structure LOD chunk");
@@ -685,50 +791,66 @@ std::future<ChunkMesh> StructureLod::buildMesh(
                       depth = (ground.depth() + s - 1) / s,
                       height = (WORLD_HEIGHT_Y + s - 1) / s;
             const auto* self = structureChunk(coord);
-            if (!self) return ChunkMesh{};
-            auto mesh = mesher.build(
-                *self, baseOf(coord),
-                [&](int x, int y, int z) -> ChunkMesher::Neighbour {
-                    if (width > 0) x = int(WorldWrap::mod(x, width));
-                    if (x < 0 || z < 0 || y < 0 || z >= depth || y >= height)
-                        return &air;
-                    const ChunkCoord c =
-                        withLevel({unsigned(x / Chunk::SIZE_X),
-                                   unsigned(y / Chunk::SIZE_Y),
-                                   unsigned(z / Chunk::SIZE_Z)},
-                                  level);
-                    if (const auto* chunk = structureChunk(c)) {
-                        const int lx = x % Chunk::SIZE_X,
-                                  ly = y % Chunk::SIZE_Y,
-                                  lz = z % Chunk::SIZE_Z;
-                        const auto& tile = chunk->tiles[lz][ly][lx];
-                        if (const auto layer = snow.find(c);
-                            layer != snow.end()) {
-                            const auto fill =
-                                layer->second.find(Chunk::cell(lx, ly, lz));
-                            if (fill != layer->second.end())
-                                return {*chunk, lx, ly, lz, fill->second};
+            ChunkMesh mesh;
+            if (self)
+                mesh = mesher.build(
+                    *self, baseOf(coord),
+                    [&](int x, int y, int z) -> ChunkMesher::Neighbour {
+                        if (level == 0 && source->caverns) {
+                            const auto p = source->topology()
+                                               .canonicalTile(x, z)
+                                               .canonical;
+                            x = p.x;
+                            z = p.z;
+                        } else if (width > 0)
+                            x = int(WorldWrap::mod(x, width));
+                        if (x < 0 || z < 0 || y < 0 || z >= depth ||
+                            y >= height)
+                            return &air;
+                        const ChunkCoord c =
+                            withLevel({unsigned(x / Chunk::SIZE_X),
+                                       unsigned(y / Chunk::SIZE_Y),
+                                       unsigned(z / Chunk::SIZE_Z)},
+                                      level);
+                        if (const auto* chunk = structureChunk(c)) {
+                            const int lx = x % Chunk::SIZE_X,
+                                      ly = y % Chunk::SIZE_Y,
+                                      lz = z % Chunk::SIZE_Z;
+                            const auto& tile = chunk->tiles[lz][ly][lx];
+                            if (const auto layer = snow.find(c);
+                                layer != snow.end()) {
+                                const auto fill =
+                                    layer->second.find(Chunk::cell(lx, ly, lz));
+                                if (fill != layer->second.end())
+                                    return {*chunk, lx, ly, lz, fill->second};
+                            }
+                            if (tile.isSolid()) return {*chunk, lx, ly, lz};
                         }
-                        if (tile.isSolid()) return {*chunk, lx, ly, lz};
-                    }
-                    // Faces resting on the (possibly edited) ground hide
-                    // (a cell by the ground at its centre). Carry the
-                    // ground profile too: a thin wall over a partially
-                    // occupied substrate cell exposes only the remainder.
-                    const int groundX = x * s + s / 2;
-                    const int groundZ = z * s + s / 2;
-                    const int tileY = y * s + s / 2;
-                    if (tileY <= ground.height(groundX, groundZ)) {
-                        if (ground.hasCliffRoof(groundX, groundZ)) {
-                            const auto col = ground.column(groundX, groundZ);
-                            if (tileY > col.floorY && tileY < col.roofUnderY)
+                        // Faces resting on the (possibly edited) ground hide
+                        // (a cell by the ground at its centre). Carry the
+                        // ground profile too: a thin wall over a partially
+                        // occupied substrate cell exposes only the remainder.
+                        const int groundX = x * s + s / 2;
+                        const int groundZ = z * s + s / 2;
+                        const int tileY = y * s + s / 2;
+                        if (tileY <= ground.height(groundX, groundZ)) {
+                            if (level == 0 &&
+                                ground.hollow(groundX, tileY, groundZ))
                                 return &air;
+                            if (ground.hasCliffRoof(groundX, groundZ)) {
+                                const auto col =
+                                    ground.column(groundX, groundZ);
+                                if (tileY > col.floorY &&
+                                    tileY < col.roofUnderY)
+                                    return &air;
+                            }
+                            return {&solid,
+                                    ground.groundShape(groundX, groundZ)};
                         }
-                        return {&solid, ground.groundShape(groundX, groundZ)};
-                    }
-                    return &air;
-                },
-                {}, {}, {}, snow.contains(coord) ? &snow.at(coord) : nullptr);
+                        return &air;
+                    },
+                    {}, {}, {},
+                    snow.contains(coord) ? &snow.at(coord) : nullptr);
             const auto base = baseOf(coord);
             for (auto& v : mesh.vertices) {
                 // Probe just outside the face, in the rendered X image.
@@ -739,6 +861,9 @@ std::future<ChunkMesh> StructureLod::buildMesh(
                 const auto water = ground.waterAt(x, z);
                 v.u = -2.f - water.surfaceY;
             }
+            if (walls)
+                caves::appendWalls(mesh, coord, *source, ground, edits.get(),
+                                   spacing);
             return mesh;
         },
         BS::pr::low);
@@ -914,7 +1039,8 @@ size_t StructureLod::backlog() const {
             return s.wanted && (s.job || !s.pendingPlan.empty() || !s.built ||
                                 s.built->revision != s.wanted->revision);
         });
-    return previews.size() + pendingStructures +
+    return scans.size() + pendingColumns.size() + previews.size() +
+           pendingStructures +
            std::count_if(wanted.begin(), wanted.end(), [&](const auto& c) {
                const auto it = proxies.find(c);
                if (it == proxies.end() || !it->second->drawable)

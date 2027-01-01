@@ -3,6 +3,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -178,6 +179,11 @@ class SurfaceSampler {
     void setSnow(std::shared_ptr<const snow::polar::SurfaceSnapshot> value);
     // Ground height after edits.
     int height(int x, int z);
+    // Refine surface patches only where a corridor actually breaks the roof.
+    void prepareMouths(int x0, int z0, int x1, int z1);
+    bool mouthGrid(int x, int z) const;
+    bool hollow(int x, int y, int z);
+    bool hasCaverns() const { return bool(world.caverns); }
     // Lower ground below a cliff roof, or the exposed ground elsewhere.
     int groundBed(int x, int z);
     // Surface profile after edits, at the column's ground tile.
@@ -275,6 +281,8 @@ class SurfaceSampler {
     std::unordered_map<uint64_t, std::shared_ptr<const RegionInput>> regions;
     std::unordered_map<uint64_t, std::unique_ptr<TerrainSampler>> samplers;
     std::unordered_map<uint64_t, int> heights;
+    std::unordered_map<uint64_t, int> mouths;
+    std::set<std::pair<int, int>> mouthGrids;
     std::unordered_map<uint64_t, WaterSurface> waterSamples;
     std::unordered_map<uint64_t, SurfaceColumn> columns;
     std::unordered_map<uint64_t, bool> steppedGeometry;

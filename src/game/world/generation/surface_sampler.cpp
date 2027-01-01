@@ -64,6 +64,49 @@ TerrainSampler& SurfaceSampler::samplerFor(int x, int z) {
     return *samplers.emplace(key, std::move(value)).first->second;
 }
 
+bool SurfaceSampler::hollow(int x, int y, int z) {
+    if (!world.caverns || y < 0 || y >= WORLD_HEIGHT_Y) return false;
+    canonicalColumn(x, z);
+    if (const auto* edit = editAt(x, z);
+        edit && edit->suppresses(x % 16, y, z % 16))
+        return true;
+    return world.caverns->column(x, z).containsAir(y);
+}
+bool SurfaceSampler::mouthGrid(int x, int z) const {
+    return mouthGrids.contains(
+        {x - int(WorldWrap::mod(x, 32)), z - int(WorldWrap::mod(z, 32))});
+}
+void SurfaceSampler::prepareMouths(int x0, int z0, int x1, int z1) {
+    if (!world.caverns) return;
+    for (int z = z0 - 16; z < z1 + 16; z += 16)
+        for (int x = x0 - 16; x < x1 + 16; x += 16) {
+            const auto c =
+                world.topology().canonicalChunk(x / 16, 0, z / 16).canonical;
+            const auto field = world.caverns->chunk(c.x, c.z);
+            if (field->empty()) continue;
+            for (int dz = 0; dz < 16; dz++)
+                for (int dx = 0; dx < 16; dx++) {
+                    int wx = x + dx, wz = z + dz;
+                    canonicalColumn(wx, wz);
+                    const auto& air = field->column(wx, wz);
+                    if (air.empty() ||
+                        !air.containsAir(
+                            samplerFor(wx, wz).tileSurface(wx, wz)))
+                        continue;
+                    const auto key = uint64_t(wx) << 32 | unsigned(wz);
+                    mouths[key] = air.intervals[air.count - 1].minY - 1;
+                    heights.erase(key);
+                    columns.erase(key);
+                    for (int i : {-2, 2})
+                        for (int j : {-2, 2}) {
+                            const int a = x + dx + i, b = z + dz + j;
+                            mouthGrids.emplace(a - int(WorldWrap::mod(a, 32)),
+                                               b - int(WorldWrap::mod(b, 32)));
+                        }
+                }
+        }
+}
+
 int SurfaceSampler::height(int x, int z) {
     canonicalColumn(x, z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
@@ -73,7 +116,9 @@ int SurfaceSampler::height(int x, int z) {
     const auto* edit = editAt(x, z);
     const int value = edit ? edit->groundY[ColumnEdit::index(x % Chunk::SIZE_X,
                                                              z % Chunk::SIZE_Z)]
-                           : samplerFor(x, z).tileSurface(x, z);
+                      : mouths.contains(key)
+                          ? mouths.at(key)
+                          : samplerFor(x, z).tileSurface(x, z);
     heights[key] = value;
     return value;
 }
@@ -592,6 +637,10 @@ bool SurfaceSampler::hasCliffRoof(int x, int z) {
 }
 
 bool SurfaceSampler::needsSteppedGeometry(int x0, int z0, int x1, int z1) {
+    if (!mouthGrids.empty())
+        for (int z = z0 - int(WorldWrap::mod(z0, 32)); z < z1; z += 32)
+            for (int x = x0 - int(WorldWrap::mod(x0, 32)); x < x1; x += 32)
+                if (mouthGrid(x, z)) return true;
     if (!landmarkCliffs(world)) return false;
     constexpr int side = 32;
     const int firstX = x0 - WorldWrap::mod(x0, side);
@@ -738,6 +787,11 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
         !result.groundShape.code())
         result.water = {};
     result.soil = sampler.soil(x, z, terrain, result.water);
+    if (auto it = mouths.find(key); it != mouths.end()) {
+        result.surfaceY = result.floorY = it->second;
+        result.soil = {};
+        result.groundShape = {};
+    }
     result.material = material(data, result, x, result.surfaceY, z);
     // The smooth LOD uses one side material per column. Use the sediment
     // below the surface here; stepped LODs sample the actual layers by Y.

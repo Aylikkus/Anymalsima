@@ -353,7 +353,9 @@ struct TerrainCells {
              bool rivers, bool ice, bool cliffs = false) {
         const bool cliff = cliffs && sampler.needsSteppedGeometry(x, z, x1, z1);
         const bool pool = molten && !cliff && sampler.hasMolten(x, z, x1, z1);
-        const int spacing = pool ? 1 : cliff ? CliffSpacing : step;
+        const int spacing = pool || (cliff && sampler.mouthGrid(x, z)) ? 1
+                            : cliff ? CliffSpacing
+                                    : step;
         const bool channel =
             rivers && sampler.hasChannel(x - 1, z - 1, x1 + 1, z1 + 1);
         if (x1 - x > spacing || z1 - z > spacing) {
@@ -1231,6 +1233,8 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
     const int endX = std::min(p.x + p.size(), sampler.width());
     const int endZ = std::min(p.z + p.zExtent(), sampler.depth());
     if (endX <= p.x || endZ <= p.z) return mesh;
+    if (p.spacing <= 4 && !waterOnly)
+        sampler.prepareMouths(p.x, p.z, endX, endZ);
     mesh.provisionalWater = sampler.hasUnrefinedWater(p.x, p.z, endX, endZ);
     mesh.weatherAffectsWater = sampler.weatherAffectsWater(
         p.x - p.spacing, p.z - p.spacing, endX + p.spacing, endZ + p.spacing);
@@ -1324,6 +1328,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                 continue;
             }
             const int mx = (x + endCellX) / 2, mz = (z + endCellZ) / 2;
+            const bool mouth = sampler.mouthGrid(x, z);
             const auto column = sampler.column(mx, mz);
             if (stepped && !column.snowTop && column.groundShape.code()) {
                 shapedColumn(mesh, sampler, x, z, column, p, wrapX, wrapZ);
@@ -1397,8 +1402,10 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                               {float(dx[edge]), 0, float(dz[edge])}, layer,
                               kind);
                 };
-                const int sampleX = cliff ? cliffSample(nx, CliffSpacing) : nx;
-                const int sampleZ = cliff ? cliffSample(nz, CliffSpacing) : nz;
+                const int sampleX =
+                    cliff && !mouth ? cliffSample(nx, CliffSpacing) : nx;
+                const int sampleZ =
+                    cliff && !mouth ? cliffSample(nz, CliffSpacing) : nz;
                 const bool intervals =
                     column.roofUnderY >= 0 ||
                     (!outside && !cliff && sampler.hasCliffRoof(nx, nz));
@@ -1414,21 +1421,26 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                 };
                 const auto wall = [&](float bottom, float top, float rim) {
                     if (bottom >= top) return;
-                    if (cliff) {
+                    if (cliff && !mouth) {
                         quadWall(bottom, top, rim, column.rockMaterial, 0);
                         return;
                     }
                     for (float y0 = bottom; y0 < top;) {
+                        if (mouth && sampler.hollow(mx, int(y0), mz)) {
+                            y0 = std::floor(y0) + 1;
+                            continue;
+                        }
                         const float layer = wallLayer(y0);
                         int nextY = int(std::floor(y0)) + 1;
-                        while (nextY < top && wallLayer(nextY) == layer)
+                        while (nextY < top && !mouth &&
+                               wallLayer(nextY) == layer)
                             ++nextY;
                         quadWall(y0, std::min(top, float(nextY)), rim, layer,
                                  boundary && !intervals ? 2.f : 0.f);
                         y0 = nextY;
                     }
                 };
-                if (cliff || intervals) {
+                if (cliff || intervals || mouth) {
                     SurfaceColumn neighbor{};
                     neighbor.surfaceY = -1;
                     if (!outside) neighbor = sampler.column(sampleX, sampleZ);

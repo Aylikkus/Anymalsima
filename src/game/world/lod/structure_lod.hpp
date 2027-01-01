@@ -51,6 +51,14 @@ class StructureLod {
 
     // A column's edit changed: it and its 4 side columns need new meshes.
     void edited(uint64_t column);
+    void setCaveRange(int detailRadius, float viewportHeight) {
+        // At 60 degrees vertical FOV, keep a two-tile passage until
+        // it projects to roughly eight pixels, bounded by the proxy budget.
+        const int radius = std::clamp(int(.2165f * viewportHeight / 16),
+                                      detailRadius + 4, detailRadius + 8);
+        if (radius != caveRadius) scanCentre.x = UINT_MAX;
+        caveRadius = radius;
+    }
     void update(Vec3d eye, const TileBox& fullDetail,
                 std::shared_ptr<const EditMap> snapshot,
                 std::span<const TileBox> casterDetail = {});
@@ -500,6 +508,13 @@ class StructureLod {
     std::array<int, 3> chosenCell{INT32_MIN, 0, 0};
     // Wanted slabs, nearest first.
     std::vector<ChunkCoord> wanted;
+    void scanCaves(Vec3d eye);
+    std::unordered_set<ChunkCoord> caveSlabs;
+    std::unordered_map<ChunkCoord, std::vector<ChunkCoord>> caveColumns;
+    std::unordered_map<ChunkCoord, std::future<std::vector<ChunkCoord>>> scans;
+    ChunkCoord scanCentre{UINT_MAX, 0, 0};
+    std::vector<ChunkCoord> pendingColumns;
+    int caveRadius = 9;
     std::unordered_map<ChunkCoord, std::unique_ptr<Proxy>> proxies;
     // Proxies that left the plan (a level change), drawn until their
     // replacements are ready. Not counted against the budgets, so they never

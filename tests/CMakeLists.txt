@@ -45,6 +45,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_rivers.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/surface_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lod/terrain_lod.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/lod/cave_mesh.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/voxels/tile_shape.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/voxels/tile_piece.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/weather/snow_settlement.cpp

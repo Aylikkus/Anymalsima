@@ -765,6 +765,7 @@ void TerrainLodManager::update(const Camera& camera, Vec2 viewport,
             (x - radius) * Chunk::SIZE_X,     (y - radius) * Chunk::SIZE_Y,
             (z - radius) * Chunk::SIZE_Z,     (x + radius + 1) * Chunk::SIZE_X,
             (y + radius + 1) * Chunk::SIZE_Y, (z + radius + 1) * Chunk::SIZE_Z};
+        structures->setCaveRange(quality.chunkRadius, viewport.y);
         structures->update(camera.eyeD(), detail, edits->snapshot(),
                            casterDetail);
     }

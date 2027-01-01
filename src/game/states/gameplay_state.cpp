@@ -378,7 +378,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     u_normal_array.initTexture("u_normal_array", 1,
                                context.assets->getMaterialNormalArray());
     this->world = std::move(world);
-#ifdef DEV_BUILD
+#ifdef ANYM_DEV_BUILD
     if (std::getenv("ANYM_CAVERNS"))
         this->world->caverns = std::make_shared<caves::Fields>(*this->world);
 #endif
@@ -834,7 +834,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         const float centerZ = start.y;
 
         const int surface =
-            entry && entry->startSurface
+            entry && entry->startSurface && !this->world->caverns
                 ? *entry->startSurface
                 : chunkManager->generatedSurfaceY(unsigned(centerX),
                                                   unsigned(centerZ), true);
