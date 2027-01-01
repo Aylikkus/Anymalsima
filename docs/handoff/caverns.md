@@ -1,11 +1,218 @@
-# Caverns and underground water
+# Overworld caverns and deep oceans
 
-Future overworld cavern generation should connect to the water systems in
+Implementation plan for new Torus and Sphere worlds. A player should be able to
+walk into a hillside, follow a narrow descent, and see a lit chamber open up
+beyond the detailed chunks. A second passage can cross overhead with solid rock
+between them, or break through into the same room.
+
+Keep cave generation behind a development switch until geometry, distant views,
+lighting and the Y=0–512 rendering checks pass together. The separate underworld
+below Y=0 stays outside this change.
+
+## 1. Record the rendering baseline
+
+Before changing terrain, add a reproducible camera route to the opt-in
+`lod_render_smoke` device target. Use an excavated test room and shaft so the
+route works before natural caves exist. Include a surface, a cliff, an ocean
+and a light visible across a chunk boundary. Save seed, topology, coordinates,
+view direction, time, quality and screenshots for each failure.
+
+**Check** the full [rendering sweep](#9-fix-rendering-defects-from-y0-through-y512)
+on the current build. Fix reproducible existing defects in small changes and
+keep the failing viewpoints for comparison with generated caves.
+
+## 2. Lower the deepest ocean bed to Y=64
+
+- Change `HeightProfile::OceanFloorY` in `generation/height_profile.hpp` from
+  256 to 64. Keep sea level at tile 384, the water surface at boundary 385,
+  and the land and mountain curves unchanged. A flat bed at 64 holds 320
+  full water tiles at Y=65–384.
+- Check both integer regional heights and continuous terrain sampling. Measure
+  actual bed heights after relief on several seeds. If the normalized heights
+  never approach zero, tune the deep end of the submerged curve so deep basins
+  reach 64. Preserve shallow shelves and clamp the final ocean bed at 64.
+- Audit regional depth fields, water volume arithmetic, underwater visibility,
+  ice, preview and LOD bounds for assumptions about the old 128-tile depth.
+  Update layout comments in `consts.hpp` and `generation/region.hpp`. The
+  [vision](../../IDEA.md) still records the earlier ocean range.
+
+**Check** literal endpoints 64 and 384, monotonic depths, a shallow beach and
+a deep basin. Compare preview, generated tiles, water queries and distant
+meshes. Dive to the floor and return without a false air gap or surface jump.
+
+## 3. Decide where cave systems can grow
+
+After terrain and hydrology settle, derive a broad, continuous cave density
+field from a dedicated world-seed stream. Start with common clusters separated
+by stretches of intact rock. Allow multiple cave types in one region.
+
+- Give each region a compact list of candidate chambers, junctions and
+  entrances, with depth ranges and stable IDs. Derive these lazily from the
+  seed if storing every region would be expensive. Store only decisions that
+  cannot be reproduced from the saved generation inputs.
+- Assign each cross-region connection one deterministic owner. Query nearby
+  owners whose bounds overlap the requested chunk, even in a region with no
+  local starts. Use the world's topology for distances, directions and noise
+  across wraps and sphere face edges.
+- Skip slabs outside candidate bounds. Never allocate a world-sized voxel
+  field or depend on which neighbor loaded first.
+
+**Check** identical results with reversed generation order and different
+worker counts. Record cave-bearing region share, entrances per land area and
+depth distribution on fixed seeds. Keep examples of both clusters and empty
+regions for tuning.
+
+## 4. Shape passages, chambers and deep entrances
+
+Build one sampler that answers which solid cells to remove. Return multiple
+disjoint air intervals per column so floors and ceilings survive stacking.
+Use these initial dimensions as tuning values.
+
+| Shape | Construction | Play check |
+| --- | --- | --- |
+| Narrow passage | Sweep a winding tube, typically 2–4 tiles wide, between junctions. Vary its radius and branch occasionally. | A character fits along the main route, with tighter side cracks allowed. |
+| Open cavern | Blend overlapping irregular chambers tens of tiles across. Leave pillars and shelves where rock survives. | One room spans several chunks and another sits above it. |
+| Deep entrance | Pick a dry exposed hillside or mountain face. Trace inward and downhill through bends and switchbacks to a deep junction. | Walk from outside into the deep network without digging or flying. |
+
+Use 3D noise to roughen walls around those shapes. Protect the main route's
+headroom and step height. Union intersecting passages, add occasional vertical
+links and leave some systems isolated. Validate traversability with character
+clearance and support checks, since connected air can include sheer drops.
+
+Carve from **Y=16 inclusive** up to the local surface. Leave Y=0–15 intact.
+Keep a rock roof except at chosen openings. For the first release, protect
+wet beds and banks with a solid buffer, including against sideways openings.
+Allow dry rooms beneath water. Avoid vents, lava and protected structure sites.
+
+**Check** one seeded descent reaching the lowest band, a dead end, a junction,
+two separated rooms at the same X/Z, a connected pair and a dry room under
+the deep sea. Check both sides of chunk, region and topology seams.
+
+## 5. Make gameplay and saves agree on the rock
+
+- Feed the same intervals to `LocationGenerator` chunk filling and
+  `columnBlock`, then check `ChunkManager::generatedTerrainBlock` and
+  `differsFromGeneration`. Carved cells start as clean air without residual
+  shapes, cover or liquid. Keep regional materials on exposed rock.
+- Resolve entrances before placing soil cover, vegetation, structures and
+  spawn points. Keep existing overhangs. Never use the lowest cave floor as
+  the surface water bed.
+- Stream slabs around the player at depth, including collision neighbors.
+  Check movement, grounding, ray hits, mining, placement and unloaded queries
+  against the same baseline. Apply saved edits after generation and invalidate
+  affected meshes, light and neighboring borders.
+- Bump the generator version for the new baseline. No old-world migration.
+
+**Check** walk down, mine a connection, seal another, place a lamp, unload,
+save and reload. Untouched caves must regenerate without becoming player edits.
+The changed route and lamp must persist.
+
+## 6. Render cavern LODs in the first playable version
+
+`TerrainLod::sampleBands` tracks ground and optional water bands. Keep that
+surface path and add separately bounded 3D cave meshes for visible underground
+slabs. A single height per X/Z would erase stacked rooms.
+
+1. Start with one large chamber crossing the detail radius. Mesh exposed
+   floors, ceilings and inward-facing walls from the shared sampler plus
+   edits. Use exact cells nearby and coarser occupancy farther away.
+2. Select by 3D camera distance and projected size. Include entrances seen
+   from outside and chambers visible through them. Preserve important openings
+   at coarse resolution by refining ambiguous cells. Do not cull by darkness.
+3. Cut matching holes in stepped and smooth surface patches. Share boundary
+   samples, stitch different resolutions and retain the previous mesh until
+   its replacement and edge transitions are ready. Transfer coverage per slab
+   so replacing a lower room leaves upper rooms visible.
+4. Include cave work in existing memory and upload budgets. Prioritize nearby
+   openings, reject stale results after edits and measure mesh bytes, build
+   time and frame time against the baseline on Low.
+
+**Check** move both ways through a mouth and across every detail transition.
+A distant lit wall must remain visible before its detailed chunk loads. Look
+back toward daylight and check for caps, cracks, duplicate faces and missing
+ceilings. Repeat while mining through a boundary.
+
+## 7. Keep darkness and placed lights consistent
+
+Generate no cave light sources. Let existing daylight enter real openings.
+Check initial sky estimates, sunlight sweeps, diffuse sky, fog and shadows
+against solid roofs, including when upper chunks are absent.
+
+Give coarse cave faces depth-aware lighting. Cache sampled sky and local
+light per slab from the same occlusion and attenuation rules as detailed
+voxels. Include saved emitters outside loaded chunks and reuse existing far
+light shadows. A surface light map alone cannot distinguish the two floors.
+Refresh affected samples on light placement, removal and rock edits.
+
+**Check** a sealed room has zero sky and emitted light. Place an existing
+light item or debug light on one level. Observe it from beyond the chunk
+radius, verify the other level stays dark, then remove it and reload. Check
+that an opening admits daylight and sealing it removes that contribution.
+
+## 8. Add Night vision to the F3 dev panel
+
+Add a **Night vision** checkbox in `src/game/states/dev_panel.cpp` under
+`DEV_BUILD`. Default off, retain while the panel is closed and reset on
+world exit. Feed a viewer-specific strength to rendering so a future skill
+can supply the same value without depending on ImGui.
+
+Lift dark shading on visible surfaces before fog, retaining material contrast,
+depth cues and occlusion. Cover detailed blocks, cave LODs, objects and water.
+Keep the UI unchanged. Never write light voxels, spawn emitters, change
+gameplay light queries or save the debug setting.
+
+**Check** toggle in a sealed room and walk across an LOD boundary. Compare
+light readings before and after. Switching off must restore the original
+darkness immediately. Build with `DEV_BUILD` off too.
+
+## 9. Fix rendering defects from Y=0 through Y=512
+
+Repeat step 1 with natural caves and deep water. Sweep continuously up and
+down in a debug camera, pausing just below, at and above each 16-tile slab
+boundary within the range. Use a cutaway fixture or mined shaft to inspect
+the bottom without changing the generation floor.
+
+| Y range | What to inspect |
+| --- | --- |
+| 0–16 | Bottom faces, invalid negative neighbors, near-plane clipping and the first carved layer |
+| 17–64 | Stacked ceilings, shadows through rock, missing slabs and the deepest bed |
+| 65–255 | Underwater fog, depth precision, flickering walls and light leaks during streaming |
+| 256–385 | Old bed boundary, water seams, ice, camera submersion and surfacing |
+| 386–512 | Hillside mouths, cliff undersides, surface shadows and distant terrain covering openings |
+
+At each problem spot, rotate through floor, horizon and ceiling. Cross X/Z
+chunk edges, change LOD in both directions, teleport away and return, then
+compare cold streaming with the settled view. Include both topologies, Low
+and High, daylight, darkness, placed lights and night vision. Also follow one
+mountain descent from above 512.
+
+For each glitch, capture the first bad frame and nearby good frame. Isolate
+the cause by comparing detailed and coarse meshes, culling and coverage,
+depth and clipping, then light and fog. Fix the responsible path, add a
+focused regression and rerun the same route. Keep before/after captures and
+record any remaining defects. Block release on reproducible holes, popping
+that hides routes, false daylight, disappearing lights or water discontinuities.
+
+## 10. Verify the release
+
+Add deterministic production-sampler and mesh tests under
+`tests/unit/game/world/` and streaming, edit and reload cases under
+`tests/integration/`. Register them with CTest. Build affected targets with
+bounded parallelism and run `ctest --test-dir build --output-on-failure`.
+Keep GPU captures separate from headless tests. Record the seeds and camera
+routes alongside the results so each defect can be replayed.
+
+Enable caverns by default only after the walkable descent, lit distant room,
+night vision toggle, deep-water dive and rendering sweep pass together.
+
+## Follow-up work on underground water
+
+Retain the [liquid revision](liquid-revision-v2.md) rules and
 [steps 4 and 5 of the water handoff](water.md#4-drain-and-refill-standing-bodies-with-lazy-reconciliation).
 Caverns can receive water from the surface and have standing water and flowing
 channels of their own.
 
-## Drainage from the surface
+### Drainage from the surface
 
 If a player opens a downhill passage from a lake or sea into a cavern, water
 should flow through the opening while the source surface is high enough to feed
@@ -19,7 +226,7 @@ into an unverified part of a cavern, defer flow beyond the known space until
 there is enough evidence. Confirmed connections can exchange water while the
 intervening chunks are unloaded.
 
-## Water generated inside caverns
+### Water generated inside caverns
 
 Generate underground lakes and pools as standing bodies with storage and spill
 heights. Springs can feed underground streams that drain into these pools,
@@ -27,7 +234,7 @@ continue through lower passages, or emerge at the surface. Use the same water
 accounting and flow rules for these bodies and channels. A player who opens or
 seals a passage can change which chambers fill and where the water goes.
 
-## Underworld
+### Underworld
 
 The separate underworld described in [IDEA.md](../../IDEA.md#vertical-layers-the-overworld-the-celestial-heights-and-the-underworld)
 can use the same fluid rules for its caverns and molten floor. Whether water can
