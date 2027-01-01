@@ -606,7 +606,7 @@ class TerrainSampler {
                     WaterSurface water) const;
     SoilColumn floorSoil(int64_t x, int64_t z, WaterSurface water) const;
     bool entrance(int x, int z, int surface) const {
-        return data.caverns && data.caverns->column(x, z).containsAir(surface);
+        return data.caverns && data.caverns->entrance(x, z, surface);
     }
     ChunkColumnInputs columns(unsigned chunkX, unsigned chunkZ) const;
 

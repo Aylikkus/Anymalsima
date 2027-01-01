@@ -1389,12 +1389,19 @@ CaveColumnAir CaveSampler::column(int64_t x, int64_t z) const {
 
 namespace caves {
 struct Fields::State {
+    struct EntrancePoint {
+        double x, z;
+    };
     CavePlanner plan;
     CaveSampler sampler;
     mutable std::mutex mutex;
     mutable std::unordered_map<uint64_t, std::shared_ptr<const CaveChunkField>>
         fields;
     mutable std::deque<uint64_t> order;
+    mutable std::mutex entranceMutex;
+    mutable std::unordered_map<uint64_t, std::vector<EntrancePoint>>
+        entranceRegions;
+    mutable std::deque<uint64_t> entranceOrder;
 
     explicit State(const World& world)
         : plan(CavePlanner::forWorld(world)),
@@ -1423,6 +1430,33 @@ struct Fields::State {
               terrain(data, true) {}
     };
     static inline thread_local std::unique_ptr<Probe> probe;
+
+    std::vector<EntrancePoint> entrances(int rx, int rz) const {
+        const auto image = plan.topology().canonicalRegion(rx, rz);
+        const uint64_t key = uint64_t(unsigned(image.canonicalX)) << 32 |
+                             unsigned(image.canonicalZ);
+        {
+            std::lock_guard lock(entranceMutex);
+            if (auto it = entranceRegions.find(key);
+                it != entranceRegions.end())
+                return it->second;
+        }
+        std::vector<EntrancePoint> points;
+        for (const auto& node :
+             plan.regionPlan(image.canonicalX, image.canonicalZ).nodes)
+            if (node.kind == CaveNodeKind::Entrance)
+                points.push_back({node.x, node.z});
+        std::lock_guard lock(entranceMutex);
+        auto [it, added] = entranceRegions.emplace(key, std::move(points));
+        if (added) {
+            entranceOrder.push_back(key);
+            while (entranceOrder.size() > 512) {
+                entranceRegions.erase(entranceOrder.front());
+                entranceOrder.pop_front();
+            }
+        }
+        return it->second;
+    }
 };
 
 Fields::Fields(const World& world) : state(std::make_unique<State>(world)) {}
@@ -1444,7 +1478,7 @@ std::shared_ptr<const CaveChunkField> Fields::chunk(int x, int z) const {
     auto [it, added] = state->fields.emplace(key, value);
     if (added) {
         state->order.push_back(key);
-        if (state->order.size() > 512) {
+        if (state->order.size() > 1024) {
             state->fields.erase(state->order.front());
             state->order.pop_front();
         }
@@ -1455,5 +1489,29 @@ CaveColumnAir Fields::column(int x, int z) const {
     const auto p = state->plan.topology().canonicalTile(x, z).canonical;
     return chunk(p.x / WorldWrap::ChunkSize, p.z / WorldWrap::ChunkSize)
         ->column(p.x, p.z);
+}
+bool Fields::entrance(int x, int z, int surface) const {
+    if (surface < MinCarveY || surface >= WORLD_HEIGHT_Y) return false;
+    const auto& topology = state->plan.topology();
+    const auto p = topology.canonicalTile(x, z).canonical;
+    const int rx = int(p.x / WorldWrap::RegionSize);
+    const int rz = int(p.z / WorldWrap::RegionSize);
+    constexpr double reach = tuning::EntranceInwardMax + 44.0 + 4.0;
+    bool near = false;
+    for (int dz = -1; dz <= 1 && !near; ++dz)
+        for (int dx = -1; dx <= 1 && !near; ++dx)
+            for (const auto& entry : state->entrances(rx + dx, rz + dz)) {
+                const auto image = topology.nearestPointImage(
+                    entry.x, entry.z, double(p.x), double(p.z));
+                if (std::hypot(image.x - double(p.x), image.z - double(p.z)) <=
+                    reach) {
+                    near = true;
+                    break;
+                }
+            }
+    if (!near) return false;
+    return chunk(p.x / WorldWrap::ChunkSize, p.z / WorldWrap::ChunkSize)
+        ->column(p.x, p.z)
+        .containsAir(surface);
 }
 }  // namespace caves

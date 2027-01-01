@@ -149,6 +149,9 @@ class Fields {
     ~Fields();
     std::shared_ptr<const CaveChunkField> chunk(int x, int z) const;
     CaveColumnAir column(int x, int z) const;
+    // Fast surface rejection: only columns near an entrance mouth can have
+    // roof-opening air at the generated surface.
+    bool entrance(int x, int z, int surface) const;
     const CavePlanner& planner() const;
 
    private:

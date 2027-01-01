@@ -791,8 +791,15 @@ void TerrainLodManager::upload(IRenderer& renderer) {
         if (uploaded && uploaded + bytes > quality.uploadBudget) continue;
         auto victims = roomFor(bytes, &p);
         if (!victims) {
-            pressure();
-            continue;
+            // A split can need one more child before its fallback parent is
+            // covered and evictable. Spend the join reserve rather than
+            // deadlocking visible coverage at the soft budget.
+            if (resident + bytes <= quality.gpuBudget)
+                victims = std::vector<Entries::iterator>{};
+            else {
+                pressure();
+                continue;
+            }
         }
         auto fresh = std::make_unique<Entry>();
         if (!createGpu(*fresh, p, cpu, renderer)) {
