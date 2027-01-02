@@ -396,5 +396,46 @@
                 "stages": {"seedling": 0.3, "young": 0.65, "mature": 1.0, "withering": 0.8}
             }
         ]
+    },
+    {
+        "name": "flora.lantern_fern",
+        "kind": "fern",
+        "footprint": {"radius_m": [0.3, 0.55], "min_spacing_m": 0.8},
+        "placement": {
+            "underground": true,
+            "climate": [{}],
+            "density_per_100m2": 3.5,
+            "priority": 5
+        },
+        "growth": {
+            "stages": {"mature": [100, 140]},
+            "perennial": true,
+            "lifespan_days": [900, 1200],
+            "spread": {
+                "radius_m": 3,
+                "chance_per_cycle": 0.45,
+                "seeds": [2, 4],
+                "germination": 0.5
+            }
+        },
+        "parts": [
+            {
+                "type": "frond",
+                "count": [5, 9],
+                "length_m": [0.6, 1.25],
+                "width_m": [0.15, 0.3],
+                "droop": [0.25, 0.55],
+                "spread_angle": [25, 62],
+                "phyllotaxis": 137.5,
+                "material": "foliage.lantern_fern",
+                "color_variation": 0.08
+            }
+        ],
+        "lightning": {
+            "radius": 7,
+            "falloff": 1.8,
+            "intensity": 0.85,
+            "color": [0.12, 0.82, 1.0]
+        }
     }
 ]

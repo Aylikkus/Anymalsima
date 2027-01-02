@@ -23,6 +23,7 @@ struct FloraSpeciesRule {
     float radius = 0;   // maximum ground radius of a small plant
     float spacing = 0;  // extra clearance around a large footprint, tiles
     int priority = 0;
+    bool underground = false;
     std::optional<LightEmission> lightning;
     bool persistentSites = false;  // placed with the epoch-free seed
     // Jittered candidate grid: `perCell` candidates per cell of `cell`

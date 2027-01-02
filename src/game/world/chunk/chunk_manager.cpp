@@ -2446,16 +2446,22 @@ void ChunkManager::dispatchGeneration() {
             continue;
         }
         if (!slots) continue;
-        // Plants are generated for slabs holding a surface tile.
+        // Include buried soil anchors even when their air starts in the next
+        // slab.
         std::shared_ptr<const TerrainNeighborhood> terrain;
         if (columns && !floraTable->empty()) {
-            int low = INT_MAX, high = INT_MIN;
-            for (const auto& c : columns->columns) {
-                low = std::min(low, c.surface_y);
-                high = std::max(high, c.surface_y);
-            }
-            const int base = int(coord.y) * Chunk::SIZE_Y;
-            if (high >= base && low < base + Chunk::SIZE_Y)
+            const auto owns = [&](int y) {
+                return y / Chunk::SIZE_Y == int(coord.y);
+            };
+            const auto hasAnchor = [&](const ColumnGenerationInput& c) {
+                if (owns(c.surface_y)) return true;
+                if (!c.caveSoil || !c.air || !c.air->soil) return false;
+                for (auto range : *c.air)
+                    if (owns(range.minY - 1) && c.air->soilAt(range.minY - 1))
+                        return true;
+                return false;
+            };
+            if (std::ranges::any_of(columns->columns, hasAnchor))
                 terrain = terrainShared(info.region->coord);
         }
         auto future = pool.submit_task(

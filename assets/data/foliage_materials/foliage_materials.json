@@ -281,5 +281,24 @@
         "hue_jitter": 0.02,
         "value_jitter": 0.08,
         "translucency": 0.0
+    },
+    {
+        "name": "foliage.lantern_fern",
+        "albedo": "foliage.frond",
+        "normal": "foliage.frond_normal",
+        "palette": {
+            "base": "#136269",
+            "shade": "#183355",
+            "tip": "#a1fff4",
+            "dry": "#609896"
+        },
+        "gradient": "root_to_tip",
+        "hue_jitter": 0.03,
+        "value_jitter": 0.1,
+        "translucency": 0.4,
+        "withered": [
+            "#8a7440",
+            "#5e4a2a"
+        ]
     }
 ]

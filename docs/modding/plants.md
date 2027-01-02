@@ -604,7 +604,7 @@ plants independently. Generator 94 requires a fresh world.
 ## Glowing plants
 
 Add an optional top-level `lightning` object to a plant species. The same
-field works on the surface and underground.
+field works on the surface and underground. A lantern fern uses this light.
 
 ```json
 "lightning": {
@@ -620,3 +620,14 @@ Radius is positive and at most 15 tiles.
 Colour uses linear RGB from 0 to 1. Only omnidirectional local
 lights on individual plants are supported. Dense grass has no individual
 instances. Harvested plants stop emitting until they recover.
+
+## Cave soil
+
+For a small terrestrial species, set `placement.underground` to true to
+use cave loam instead of surface sites. Supply `"climate": [{}]` and set
+`density_per_100m2` to the number of plants per 100 eligible floor tiles.
+Cave placement uses the maximum for a range and rolls once per tile and
+species. Rock, shallow passages and exposed mouths are excluded. The soil
+patches determine clustering. Surface climate, spacing and ground cover
+filters do not run on this path. See `flora.lantern_fern` in
+`assets/data/flora/flora.json` for a complete example.

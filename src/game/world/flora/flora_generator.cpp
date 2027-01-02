@@ -6,6 +6,7 @@
 
 #include "items/block.hpp"
 #include "items/ground_cover.hpp"
+#include "world/flora/cave_flora.hpp"
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_meta.hpp"
@@ -104,6 +105,7 @@ FloraSpeciesTable::FloraSpeciesTable(const IAssets& assets) {
         FloraSpeciesRule r;
         const auto& p = f.placement;
         r.id = f.id;
+        r.underground = p.underground;
         r.lightning = f.lightning;
         r.seed = GroundCoverGenerator::nameHash(f.name);
         r.large = f.footprint.tiles.has_value();
@@ -595,7 +597,7 @@ FloraLayer Generator::run() {
         if (owned(c->x, c->z)) add(out, *c->rule, c->x, c->z, c->hash);
     // Small plants of the chunk, cleared from large footprints.
     for (const auto& r : rules.species())
-        if (!r.large)
+        if (!r.large && !r.underground)
             candidates(r, x0, z0, x1, z1, [&](const Candidate& c) {
                 if (!inFootprint(c.x, c.z) && suits(c))
                     add(out, r, c.x, c.z, c.hash);
@@ -605,7 +607,7 @@ FloraLayer Generator::run() {
         for (size_t ci = 0; ci < parent->rule->companions.size(); ++ci) {
             const auto& companion = parent->rule->companions[ci];
             const auto* rule = rules.find(companion.species);
-            if (!rule) continue;
+            if (!rule || rule->underground) continue;
             for (int attempt = 0; attempt < 3; ++attempt) {
                 const uint32_t s = parent->hash ^ uint32_t(ci * 0x632be5abu) ^
                                    uint32_t(attempt * 0x85ebca6bu);
@@ -739,7 +741,50 @@ bool floraSuits(const FloraSpeciesTable& table, const FloraSpeciesRule& r,
 
 FloraLayer generateFlora(const FloraGenerationInput& input) {
     if (!input.rules || input.rules->empty() || !input.terrain) return {};
-    return Generator(input).run();
+    if (!input.columns) return Generator(input).run();
+    const int base = int(input.coord.y) * Chunk::SIZE_Y;
+    FloraLayer layer;
+    bool surface = false;
+    for (int z = 0; z < Chunk::SIZE_Z; ++z)
+        for (int x = 0; x < Chunk::SIZE_X; ++x) {
+            const auto& c = input.columns->columns[z * Chunk::SIZE_X + x];
+            surface |=
+                c.surface_y >= base && c.surface_y < base + Chunk::SIZE_Y;
+            if (!c.air || !c.caveSoil || !c.air->soil) continue;
+            for (auto range : *c.air) {
+                const int y = range.minY - 1 - base;
+                if (y < 0 || y >= Chunk::SIZE_Y || !c.air->soilAt(base + y))
+                    continue;
+                if (input.tiles &&
+                    (input.tiles->tiles[z][y][x].block_id != c.caveSoil ||
+                     (y + 1 < Chunk::SIZE_Y &&
+                      !input.tiles->tiles[z][y + 1][x].isAir())))
+                    continue;
+                for (const auto& r : input.rules->species()) {
+                    if (!r.underground || r.heightTiles > range.height())
+                        continue;
+                    auto h = cave_flora::plantHash(
+                        int(input.coord.x) * Chunk::SIZE_X + x, base + y,
+                        int(input.coord.z) * Chunk::SIZE_Z + z,
+                        r.seed ^ uint32_t(input.terrain->feature_seed));
+                    if (!cave_flora::occupied(h, r.density.max)) continue;
+                    FloraInstance p;
+                    p.species = r.id;
+                    p.x = x * 16 + 7;
+                    p.z = z * 16 + 7;
+                    p.y = y;
+                    p.seed = uint16_t(h);
+                    p.rotation = uint8_t(h >> 16);
+                    layer.instances.push_back(p);
+                }
+            }
+        }
+    if (surface) {
+        auto top = Generator(input).run();
+        layer.instances.insert(layer.instances.end(), top.instances.begin(),
+                               top.instances.end());
+    }
+    return layer;
 }
 
 std::vector<FloraBillboard> regionFloraBillboards(

@@ -90,6 +90,7 @@ struct FloraWaterRules {
 };
 
 struct FloraRules {
+    bool underground = false;
     FloraSoilRule soils;
     std::vector<std::string> ground_cover_required;
     std::vector<std::string> ground_cover_forbidden;
@@ -309,7 +310,8 @@ inline void placement(const Json& p, FloraRules& r) {
     known(p, "placement",
           {"soils", "ground_cover", "climate", "max_slope", "underwater",
            "water", "support", "salt_tolerant", "density_per_100m2", "cluster",
-           "companions", "priority", "persistent_sites", "vegetation"});
+           "companions", "priority", "persistent_sites", "vegetation",
+           "underground"});
     if (p.contains("soils")) soilRule(p.at("soils"), r.soils);
     if (p.contains("ground_cover")) {
         const auto& g = p.at("ground_cover");
@@ -374,6 +376,7 @@ inline void placement(const Json& p, FloraRules& r) {
                                     number(c, "chance", 0.5f, 0, 1)});
         }
     }
+    r.underground = boolean(p, "underground", false);
     r.persistent_sites = boolean(p, "persistent_sites", false);
     if (p.contains("priority")) {
         if (!p.at("priority").is_number_integer())
@@ -522,6 +525,10 @@ inline void from_json(const Json& j, Flora& f) {
         if (!j.contains("placement")) fail("placement", "missing placement");
         placement(j.at("placement"), f.placement);
 
+        if (f.placement.underground &&
+            (f.footprint.tiles || f.kind == FloraKind::DenseGrass ||
+             f.placement.water.required))
+            fail("underground", "requires small terrestrial flora");
         if (j.contains("lightning")) {
             auto light = j.at("lightning").get<LightEmission>();
             if (light.isFar() || light.cone || f.kind == FloraKind::DenseGrass)

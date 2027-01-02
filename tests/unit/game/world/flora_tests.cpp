@@ -433,6 +433,7 @@ TEST(flora_light_on_surface) {
         "parts":[{"type":"leaf_card","material":"foliage.fern"}]})");
     FloraStream f(Json::array({species}));
     auto id = f.assets.getStorage<Flora>().get("flora.test_glow").id;
+    CHECK(!f.chunks->floraSpecies().find(id)->underground);
     species["lightning"]["radius"] = 20;
     test::expectThrows([&] { species.get<Flora>(); }, "local radius");
     f.load(17, 18, nullptr, nullptr, 30);
@@ -456,6 +457,47 @@ TEST(flora_light_on_surface) {
     CHECK(light.chroma(c));
     f.chunks->setFlora(c, nullptr);
     CHECK(level() == 0);
+}
+
+TEST(flora_cavern_soil) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    const auto& species = assets.getStorage<Flora>();
+    auto id = species.get("flora.lantern_fern").id;
+    FloraSpeciesTable table(assets);
+    auto world = meadowWorld(8, 8);
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.genSettings.seed = 4242;
+    world.ensureCaverns();
+    SurfaceSampler ground(world, assets);
+    for (int rz = 0; rz < 8; ++rz)
+        for (int rx = 0; rx < 8; ++rx) {
+            for (auto node :
+                 world.caverns->planner().regionPlan(rx, rz).nodes) {
+                if (node.kind != caves::CaveNodeKind::Chamber) continue;
+                const unsigned cx = unsigned(node.x) / 16,
+                               cz = unsigned(node.z) / 16;
+                const auto terrain = TerrainNeighborhood::capture(
+                    world, {unsigned(rx), unsigned(rz)}, assets);
+                auto columns = TerrainSampler(terrain).columns(cx, cz);
+                const ChunkCoord c{cx, unsigned(node.minY - 1) / 16, cz};
+                auto layer = generateFlora({&table, &terrain, &columns, c, 99});
+                if (layer.instances.size() < 4) continue;
+                CHECK(layer ==
+                      generateFlora({&table, &terrain, &columns, c, 777}));
+                Chunk chunk;
+                LocationGenerator{}.generateChunk(
+                    chunk, c, {}, world.regions[rz * 8 + rx],
+                    {{RegionLayerType::Soil, 1, 1024, 0, 0, 0}}, {}, &columns);
+                for (auto p : layer.instances) {
+                    CHECK(p.species == id);
+                    CHECK(chunk.tiles[p.tileZ()][p.y][p.tileX()].block_id ==
+                          assets.getStorage<Block>().get("blocks.loam").id);
+                }
+                return;
+            }
+        }
+    CHECK(false);
 }
 
 TEST(flora_streaming_persists) {

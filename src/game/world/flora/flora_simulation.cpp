@@ -316,7 +316,7 @@ void FloraSimulation::regenerate(const ChunkCoord& coord, double today) {
         const int x = int(coord.x) * Chunk::SIZE_X + int(p.localX());
         const int y = int(coord.y) * Chunk::SIZE_Y + p.y + 1;
         const int z = int(coord.z) * Chunk::SIZE_Z + int(p.localZ());
-        if ((!rule || !rule->water.required) &&
+        if ((!rule || (!rule->water.required && !rule->underground)) &&
             sky.directSky(x, y, z).value_or(0) < 10)
             return true;
         if (rule && !chunks.floraAnchorHeight(coord, p, *rule)) return true;
@@ -517,7 +517,7 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
     if (world.regions.empty() || world.width <= 0) return false;
     const auto flags =
         world.vegetationAt(int64_t(std::floor(x)), int64_t(std::floor(z)));
-    germination *= world.floraFactor(flags, rule.large);
+    if (!rule.underground) germination *= world.floraFactor(flags, rule.large);
     if (germination <= 0 || roll >= germination) return false;
     const auto wrap = chunks.wrap();
     // Large plants take the footprint around the point, like generation.
@@ -580,7 +580,17 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
     // Germination and catch-up use direct overhead light, including the
     // attenuation of translucent roofs. Aquatic plants instead need open
     // water, which their habitat rule checks.
-    if (!aquatic) {
+    if (rule.underground) {
+        const auto columns = chunks.generatedColumns(
+            unsigned(tx / Chunk::SIZE_X), unsigned(tz / Chunk::SIZE_Z));
+        if (!columns) return false;
+        const auto& site =
+            columns->columns[(tz % Chunk::SIZE_Z) * Chunk::SIZE_X +
+                             tx % Chunk::SIZE_X];
+        if (!site.air || !site.air->soilAt(anchorY) ||
+            ground.block_id != site.caveSoil)
+            return false;
+    } else if (!aquatic) {
         const auto direct = sky.directSky(tx, anchorY + 1, tz);
         if (!direct) {
             skyPending = true;
@@ -588,35 +598,38 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
         }
         if (*direct < 10) return false;
     }
-    FloraSite site;
-    site.surfaceY = anchorY;
-    site.generatorVersion = world.generatorVersion;
-    if (water && water->second.wet()) {
-        site.submerged = water->second.depth(anchorY) > 0;
-        site.waterDepth = std::max(0, water->second.depth(anchorY));
-        site.sea = !water->second.reach &&
-                   water->second.body <= GeneratedHydrology::Sea;
-    } else {
-        // Preserve the historical elevation filter for legacy generation.
-        site.submerged = !world.hydrology && WaterSurface::sea(anchorY).wet();
+    if (!rule.underground) {
+        FloraSite site;
+        site.surfaceY = anchorY;
+        site.generatorVersion = world.generatorVersion;
+        if (water && water->second.wet()) {
+            site.submerged = water->second.depth(anchorY) > 0;
+            site.waterDepth = std::max(0, water->second.depth(anchorY));
+            site.sea = !water->second.reach &&
+                       water->second.body <= GeneratedHydrology::Sea;
+        } else {
+            // Preserve the historical elevation filter for legacy generation.
+            site.submerged =
+                !world.hydrology && WaterSurface::sea(anchorY).wet();
+        }
+        const auto [soil, topsoil] =
+            chunks.floraSpecies().soilOfBlock(ground.block_id);
+        site.soil = soil;
+        site.topsoil = topsoil;
+        site.cover = ground.cover;
+        site.coverDensity = ground.coverDensity();
+        if (const auto columns = chunks.generatedColumns(
+                unsigned(tx / Chunk::SIZE_X), unsigned(tz / Chunk::SIZE_Z)))
+            site.slope = columns
+                             ->columns[(tz % Chunk::SIZE_Z) * Chunk::SIZE_X +
+                                       tx % Chunk::SIZE_X]
+                             .slope;
+        site.context = world.featureContext.get();
+        site.region = &world.regions[size_t(tz / 128) * world.width + tx / 128];
+        site.oasisBank = landforms::oasisBankAt(world, tx, tz);
+        site.saltFlat = landforms::saltFlatAt(world, tx, tz);
+        if (!floraSuits(chunks.floraSpecies(), rule, site)) return false;
     }
-    const auto [soil, topsoil] =
-        chunks.floraSpecies().soilOfBlock(ground.block_id);
-    site.soil = soil;
-    site.topsoil = topsoil;
-    site.cover = ground.cover;
-    site.coverDensity = ground.coverDensity();
-    if (const auto columns = chunks.generatedColumns(
-            unsigned(tx / Chunk::SIZE_X), unsigned(tz / Chunk::SIZE_Z)))
-        site.slope = columns
-                         ->columns[(tz % Chunk::SIZE_Z) * Chunk::SIZE_X +
-                                   tx % Chunk::SIZE_X]
-                         .slope;
-    site.context = world.featureContext.get();
-    site.region = &world.regions[size_t(tz / 128) * world.width + tx / 128];
-    site.oasisBank = landforms::oasisBankAt(world, tx, tz);
-    site.saltFlat = landforms::saltFlatAt(world, tx, tz);
-    if (!floraSuits(chunks.floraSpecies(), rule, site)) return false;
     // Room. Under the footprint: level, solid ground with air up to the
     // plant's height. Around a large footprint (its canopy overhangs it):
     // nothing solid at the plant's level. No large footprint anywhere in
