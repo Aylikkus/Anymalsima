@@ -600,3 +600,23 @@ In a developer build open F3 → Plant and harvest. Arm a grass tool and
 click any soil block. Cutting leaves the overlay. Uprooting mature grass gives one
 seed and clears the overlay until sowing. Ordinary Harvest handles individual
 plants independently. Generator 94 requires a fresh world.
+
+## Glowing plants
+
+Add an optional top-level `lightning` object to a plant species. The same
+field works on the surface and underground.
+
+```json
+"lightning": {
+    "radius": 7,
+    "intensity": 0.85,
+    "falloff": 1.8,
+    "color": [0.12, 0.82, 1.0]
+}
+```
+
+The leaves glow directly. Light spreads from the cell above the anchor.
+Radius is positive and at most 15 tiles.
+Colour uses linear RGB from 0 to 1. Only omnidirectional local
+lights on individual plants are supported. Dense grass has no individual
+instances. Harvested plants stop emitting until they recover.

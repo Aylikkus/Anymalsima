@@ -102,7 +102,8 @@ class FloraRenderer {
         // block light (foliage_light::pack). diffuse is i_data4.x.
         float data[12];
         float diffuse;
-        float fade;  // fade distance (also data[11])
+        std::array<float, 3> emission{};  // i_data4.yzw, linear RGB
+        float fade;                       // fade distance (also data[11])
     };
     struct ChunkPlants {
         std::vector<Plant> plants;

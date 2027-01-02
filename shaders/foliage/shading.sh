@@ -175,6 +175,10 @@ void main()
 #endif
     lit += color * v_params.x * light.x * surfaceDaylight(sun)
          * surfaceDirectSun(sun) * (0.15 + 0.85 * back * back) * 0.3;
+#ifndef DENSE_GRASS
+    // Keep pigment detail and brighten the growing tips before fog.
+    lit += v_emission * texel.rgb * (0.22 + 0.78 * smoothstep(0.1, 0.9, height));
+#endif
     lit = surfaceRain(lit, v_position, normal, normal, v_sky_exposure.x,
                       sun, false);
     gl_FragColor = vec4(surfaceFog(v_position, lit, sun), 1.0);

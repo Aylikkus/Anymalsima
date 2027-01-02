@@ -1,5 +1,5 @@
 $input a_position, a_normal, a_texcoord0, a_texcoord1, a_color0, a_color1, i_data0, i_data1, i_data2, i_data3, i_data4
-$output v_position, v_normal, v_uv, v_params, v_color0, v_color1, v_light, v_ground, v_fade, v_tint, v_sky_exposure
+$output v_position, v_normal, v_uv, v_params, v_color0, v_color1, v_light, v_ground, v_fade, v_tint, v_sky_exposure, v_emission
 
 #include <bgfx_shader.sh>
 #include "../sky_colors.sh"
@@ -64,6 +64,8 @@ void main()
     float co = floor(chroma / 256.0);
     float base = floor(levels / 16.0);
     v_light = vec4(i_data3.x, base / 15.0, i_data2.w, max(0.0, i_data1.w));
+    // i_data4.yzw holds linear plant emission. Tree meshes share this program.
+    v_emission = u_foliage.z < 0.5 ? i_data4.yzw : vec3_splat(0.0);
     v_sky_exposure = vec2(i_data3.x, i_data4.x);
     // xy = block light chroma (0..1 bytes), z = crown block light, w = sun.y.
     v_tint = vec4(co / 255.0, (chroma - co * 256.0) / 255.0,

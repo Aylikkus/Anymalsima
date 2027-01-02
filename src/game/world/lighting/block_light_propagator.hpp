@@ -76,6 +76,7 @@ class BlockLightPropagator {
     struct LocalEmitter {
         uint16_t cell;  // index(x, y, z) inside the chunk
         uint8_t block;
+        uint8_t flora = 0;
     };
     // Immutable snapshot of one Ready chunk, shared with workers.
     struct Inputs {
@@ -173,7 +174,8 @@ class BlockLightPropagator {
     ThreadPool& pool;
     LightSourceRegistry* registry;
     std::array<const LightEmission*, 256> emissions{};
-    Signal<const ChunkCoord&>::Connection waterConnection, readyConnection;
+    Signal<const ChunkCoord&>::Connection waterConnection, readyConnection,
+        floraConnection;
     Signal<const ChunkCoord&>::Connection removedConnection;
     Signal<const anym::placeables::FullCellChange&>::Connection
         fullCellConnection;

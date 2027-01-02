@@ -104,6 +104,7 @@ FloraSpeciesTable::FloraSpeciesTable(const IAssets& assets) {
         FloraSpeciesRule r;
         const auto& p = f.placement;
         r.id = f.id;
+        r.lightning = f.lightning;
         r.seed = GroundCoverGenerator::nameHash(f.name);
         r.large = f.footprint.tiles.has_value();
         r.blocksPlacement = f.footprint.blocks_placement;

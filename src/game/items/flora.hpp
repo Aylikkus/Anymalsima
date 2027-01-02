@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "flora_json.hpp"
+#include "light_emission.hpp"
 #include "soil.hpp"
 
 // A plant species: placement rules, growth and a recipe of parts from which
@@ -190,6 +191,7 @@ struct Flora {
     FloraFootprint footprint;
     FloraRules placement;
     FloraGrowth growth;
+    std::optional<LightEmission> lightning;
     std::vector<FloraPart> parts;
     std::vector<FloraForage> forage;
 };
@@ -470,7 +472,7 @@ inline void from_json(const Json& j, Flora& f) {
     using namespace flora_json;
     known(j, "flora",
           {"name", "kind", "footprint", "placement", "growth", "parts",
-           "forage", "grass"});
+           "forage", "grass", "lightning"});
     f.name = name(j, "name");
     try {
         if (!j.contains("kind")) fail("kind", "missing plant kind");
@@ -520,6 +522,14 @@ inline void from_json(const Json& j, Flora& f) {
         if (!j.contains("placement")) fail("placement", "missing placement");
         placement(j.at("placement"), f.placement);
 
+        if (j.contains("lightning")) {
+            auto light = j.at("lightning").get<LightEmission>();
+            if (light.isFar() || light.cone || f.kind == FloraKind::DenseGrass)
+                fail("lightning",
+                     "requires instance flora with local omnidirectional "
+                     "emission");
+            f.lightning = light;
+        }
         if (f.kind == FloraKind::DenseGrass) {
             if (!j.contains("grass")) fail("grass", "missing recipe");
             if (f.placement.ground_cover_required.empty())

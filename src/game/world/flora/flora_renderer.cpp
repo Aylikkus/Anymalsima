@@ -207,6 +207,11 @@ void FloraRenderer::rebuild(const ChunkCoord& coord, ChunkPlants& cache,
                                 wither,  sky.direct, block,           fade};
         std::copy(std::begin(data), std::end(data), plant.data);
         plant.diffuse = sky.diffuse;
+        if (flora.lightning && flora.lightning->emits() &&
+            !(p.flags & FloraInstance::Harvested))
+            for (int i = 0; i < 3; ++i)
+                plant.emission[i] =
+                    flora.lightning->color[i] * flora.lightning->intensity;
         plant.fade = data[11];
         cache.plants.push_back(plant);
     }
@@ -660,7 +665,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             if (in.rotate) v[3] += 3.14159265358979323846f;
             v[15] = 0;
             v[16] = in.plant->diffuse;
-            v[17] = v[18] = v[19] = 0;
+            std::ranges::copy(in.plant->emission, v + 17);
         }
         auto uniforms = base;
         if (grassDraw) {

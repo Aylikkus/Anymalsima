@@ -21,3 +21,4 @@ vec4 v_ground : TEXCOORD5;
 vec4 v_fade : TEXCOORD6;
 vec4 v_tint : TEXCOORD7;
 vec2 v_sky_exposure : TEXCOORD8;
+vec3 v_emission : TEXCOORD9;

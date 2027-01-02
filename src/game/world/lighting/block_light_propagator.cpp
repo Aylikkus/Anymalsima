@@ -13,7 +13,7 @@ namespace {
 constexpr int R = BlockLightPropagator::Range;
 constexpr int Side = 2 * R + 1;  // per-emitter search box
 constexpr int MaxCost = 63;
-// LocalEmitter block zero is reserved for molten liquid. Keep it out of
+// Local emitters without block or flora IDs are molten liquid. Keep it out of
 // the persistent block registry and the expensive per-light glare pass.
 constexpr LightEmission LavaGlow{.radius = 4.5f,
                                  .falloff = 1.6f,
@@ -22,6 +22,13 @@ constexpr LightEmission LavaGlow{.radius = 4.5f,
                                  .cone = {}};
 // Opacity of cells outside the loaded area: impassable, never lit.
 using voxel_light::Steps;
+
+bool emits(const ChunkManager& chunks, const FloraInstance& plant) {
+    if (plant.birthDay > chunks.woodDay()) return false;
+    auto* rule = chunks.floraSpecies().find(plant.species);
+    return rule && rule->lightning && rule->lightning->emits() &&
+           !(plant.flags & FloraInstance::Harvested);
+}
 
 float smoothstep(float a, float b, float x) {
     const float t = std::clamp((x - a) / (b - a), 0.f, 1.f);
@@ -37,6 +44,25 @@ BlockLightPropagator::BlockLightPropagator(ChunkManager& chunks,
     for (const auto& block : blocks.items)
         if (block.light && block.light->emits())
             emissions[block.id] = &*block.light;
+    floraConnection = chunks.floraChanged.connect([this](const ChunkCoord& c) {
+        // Ordinary grass and daily age bookkeeping need no voxel scan.
+        auto it = states.find(c);
+        if (it == states.end() || !it->second.inputs) return;
+        const auto& old = it->second.inputs->emitters;
+        auto next = std::ranges::find_if(
+            old, [](const auto& e) { return e.flora != 0; });
+        if (auto layer = this->chunks.flora(c))
+            for (const auto& p : layer->instances) {
+                if (!emits(this->chunks, p)) continue;
+                if (next == old.end() || next->flora != p.species ||
+                    next->cell != index(p.tileX(), p.y, p.tileZ())) {
+                    rescans.insert(c);
+                    return;
+                }
+                ++next;
+            }
+        if (next != old.end() && next->flora) rescans.insert(c);
+    });
     waterConnection = chunks.waterChanged.connect(
         [this](const ChunkCoord& coord) { rescans.insert(coord); });
     readyConnection = chunks.becameReady.connect(
@@ -64,6 +90,7 @@ BlockLightPropagator::BlockLightPropagator(ChunkManager& chunks,
 }
 
 BlockLightPropagator::~BlockLightPropagator() {
+    chunks.floraChanged.disconnect(floraConnection);
     chunks.waterChanged.disconnect(waterConnection);
     chunks.becameReady.disconnect(readyConnection);
     chunks.removed.disconnect(removedConnection);
@@ -153,6 +180,12 @@ std::shared_ptr<const BlockLightPropagator::Inputs> BlockLightPropagator::scan(
                 }
     });
     if (!found) return nullptr;
+    if (auto layer = chunks.flora(coord))
+        for (const auto& p : layer->instances) {
+            if (!emits(chunks, p)) continue;
+            inputs->emitters.push_back(
+                {uint16_t(index(p.tileX(), p.y, p.tileZ())), 0, p.species});
+        }
     for (auto sample : lava)
         if (sample) inputs->emitters.push_back({uint16_t(sample - 1), 0});
     if (uniform)
@@ -385,7 +418,7 @@ BlockLightPropagator::Input BlockLightPropagator::snapshot(
                         ez = Chunk::SIZE_Z - 1 - ez;
                     }
                     emitter.x = dx * Chunk::SIZE_X + ex;
-                    emitter.y = dy * Chunk::SIZE_Y +
+                    emitter.y = dy * Chunk::SIZE_Y + int(e.flora != 0) +
                                 (e.cell / Chunk::SIZE_X) % Chunk::SIZE_Y;
                     emitter.z = dz * Chunk::SIZE_Z + ez;
                     // Only emitters within reach of the target box.
@@ -396,7 +429,10 @@ BlockLightPropagator::Input BlockLightPropagator::snapshot(
                               gy = gap(emitter.y, Chunk::SIZE_Y),
                               gz = gap(emitter.z, Chunk::SIZE_Z);
                     const auto& source =
-                        e.block ? *emissions[e.block] : LavaGlow;
+                        e.flora
+                            ? *chunks.floraSpecies().find(e.flora)->lightning
+                        : e.block ? *emissions[e.block]
+                                  : LavaGlow;
                     const float radius = std::min(float(R), source.radius);
                     if (gx * gx + gy * gy + gz * gz > radius * radius) continue;
                     emitter.emission = source;

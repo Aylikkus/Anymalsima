@@ -12,6 +12,7 @@
 #include "world/flora/flora_mesh_builder.hpp"
 #include "world/flora/flora_simulation.hpp"
 #include "world/flora/grass.hpp"
+#include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/diffuse_skylight.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/region_file.hpp"
@@ -423,6 +424,39 @@ struct FloraStream {
     }
 };
 }  // namespace
+
+TEST(flora_light_on_surface) {
+    auto species = Json::parse(R"({
+        "name":"flora.test_glow","kind":"flower",
+        "placement":{"climate":[{}]},
+        "lightning":{"radius":6,"color":[0.2,0.7,1]},
+        "parts":[{"type":"leaf_card","material":"foliage.fern"}]})");
+    FloraStream f(Json::array({species}));
+    auto id = f.assets.getStorage<Flora>().get("flora.test_glow").id;
+    species["lightning"]["radius"] = 20;
+    test::expectThrows([&] { species.get<Flora>(); }, "local radius");
+    f.load(17, 18, nullptr, nullptr, 30);
+    const ChunkCoord c{17, 30, 18};
+    BlockLightPropagator light(*f.chunks, f.assets.getStorage<Block>(), f.pool);
+    auto layer = std::make_shared<FloraLayer>();
+    layer->instances.push_back({id, 0, 1, 72, 72, 3});
+    f.chunks->setFlora(c, layer);
+    auto level = [&] {
+        for (int i = 0; i < 100; ++i) {
+            light.update();
+            CHECK(f.pool.wait_for(std::chrono::seconds(3)));
+            if (light.isIdle()) break;
+        }
+        CHECK(light.isIdle());
+        auto tile = f.chunks->tileAt(17 * 16 + 4, 30 * 16 + 4, 18 * 16 + 4);
+        CHECK(tile);
+        return int(tile->lightLevel.artificial_light);
+    };
+    CHECK(level() > 0);
+    CHECK(light.chroma(c));
+    f.chunks->setFlora(c, nullptr);
+    CHECK(level() == 0);
+}
 
 TEST(flora_streaming_persists) {
     FloraStream f;
