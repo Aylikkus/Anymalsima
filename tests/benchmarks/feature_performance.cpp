@@ -675,7 +675,8 @@ int checkMode() {
                 (unsigned long long)catalogLoad.allocation.count,
                 loaded.catalog ? loaded.catalog->keys.size() : size_t(0));
     CHECK(loaded.catalog != nullptr);
-    CHECK(loaded.catalog->keys.size() == 24);
+    CHECK(loaded.catalog->keys.size() == 27);
+    CHECK(loaded.catalog->entrances.size() == 3);
     const auto& regional = loaded.catalog->torus[0];
     CHECK(!regional.empty());
     for (const Workload& workload : Workloads) {
