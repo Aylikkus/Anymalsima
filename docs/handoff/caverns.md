@@ -6,9 +6,24 @@ beyond the detailed chunks. A second passage can cross overhead with solid rock
 between them, or break through into the same room.
 
 Cave generation shipped behind a development switch until geometry, distant
-views, lighting and the Y=0–512 rendering checks passed together; generator 96
-now enables it by default. The separate underworld below Y=0 stays outside this
-change.
+views, lighting and the Y=0–512 rendering checks passed together. Generator 97
+uses connected cave systems inside the existing rock column. The separate
+underworld below Y=0 stays outside this change.
+
+## Current layout
+
+The numbered sections below record the original implementation. In generator
+97 the main floors follow a continuous density field near Y 300 where rock
+depth permits. Additional chambers can sit at independent lower elevations.
+Their radii range from 28 to 68 tiles. Broad interiors give way to terraced
+edges, rock columns and partial shelves. The local graph connects every
+accepted anchor by a minimum spanning tree that favors gentle grades. Each
+nearby region pair can share one wide passage between compatible floors.
+Steep descents can still wind to gain distance. Wet banks and protected sites
+can interrupt a route, so some entrances lead to isolated systems.
+
+Run `game.world.cavern_multi_exit_walk` to check travel between distinct
+mouths over supported terrain on a flat dry Torus with seed 4242.
 
 ## 1. Record the rendering baseline
 

@@ -201,6 +201,17 @@ CaveRegionPlan CavePlanner::buildRegionPlan(int64_t regionX,
         z = originZ + tuning::CandidateMargin + v * span;
     };
 
+    // Neighbouring regions share a broad habitable stratum. Subsidiary
+    // chambers can break away to any lower elevation with enough rock.
+    const auto floorAt = [&](double x, double z, int top, double variation,
+                             bool deep) {
+        const int main = std::clamp(300 - int(80 * (density_.at(x, z) - .6)),
+                                    MinCarveY, std::max(MinCarveY, top - 64));
+        if (deep)
+            return MinCarveY +
+                   int(variation * std::max(0, main - MinCarveY - 52));
+        return main + int(variation * 9) - 4;
+    };
     // Chambers: broad rooms in the broad density clusters.
     for (int slot = 0; slot < tuning::ChamberSlots; ++slot) {
         double x = 0, z = 0;
@@ -225,7 +236,10 @@ CaveRegionPlan CavePlanner::buildRegionPlan(int64_t regionX,
         const int low = MinCarveY + half;
         const int high = top - half;
         if (high < low) continue;
-        const int centre = low + int(std::floor(uCentre * (high - low + 1)));
+        const bool deep =
+            slot > 0 && unitHash(layout, rx, rz, 0x13, slot) < .43;
+        const int centre =
+            std::clamp(floorAt(x, z, top, uCentre, deep) + half, low, high);
         CaveNode node;
         node.kind = CaveNodeKind::Chamber;
         node.regionX = int(regionX);
@@ -268,7 +282,8 @@ CaveRegionPlan CavePlanner::buildRegionPlan(int64_t regionX,
         const int low = MinCarveY + half;
         const int high = top - half;
         if (high < low) continue;
-        const int centre = low + int(std::floor(uCentre * (high - low + 1)));
+        const int centre =
+            std::clamp(floorAt(x, z, top, uCentre, false) + half, low, high);
         CaveNode node;
         node.kind = CaveNodeKind::Junction;
         node.regionX = int(regionX);
@@ -313,7 +328,9 @@ CaveRegionPlan CavePlanner::buildRegionPlan(int64_t regionX,
                 int(lerp(double(tuning::EntranceDeepMin),
                          double(tuning::EntranceDeepMax), uDepth));
             const int deep =
-                std::clamp(column.surfaceY - descent, MinCarveY + 4, top);
+                std::clamp(std::max(column.surfaceY - descent,
+                                    floorAt(x, z, top, uDepth, false)),
+                           MinCarveY + 4, top);
             CaveNode node;
             node.kind = CaveNodeKind::Entrance;
             node.regionX = int(regionX);
@@ -367,8 +384,11 @@ LinkGeometry measureLink(const SurfaceTopology& topology, const CaveNode& from,
 
 bool linkEligible(const LinkGeometry& link, const CaveNode& from,
                   const CaveNode& to) {
-    if (from.kind == CaveNodeKind::Entrance &&
-        to.kind == CaveNodeKind::Entrance)
+    // Entrances join their local graph. Inter-region routes follow
+    // compatible floors instead of drilling through intervening strata.
+    if (from.kind == CaveNodeKind::Entrance ||
+        to.kind == CaveNodeKind::Entrance ||
+        std::abs(from.minY - to.minY) > link.horizontal * .36)
         return false;
     if (link.horizontal < 1.0) return false;
     if (link.length > tuning::MaxLinkDistance) return false;
@@ -415,50 +435,18 @@ std::vector<CaveConnection> CavePlanner::buildConnectionsOwnedBy(
     for (const auto& [bx, bz] : neighbours) {
         const CaveRegionPlan& other = plans.get(bx, bz);
         if (other.empty()) continue;
-        // Nearest partner in each state for every owner node, and the reverse,
-        // keeps the connection graph compact and deterministic.
-        std::vector<std::pair<uint64_t, uint64_t>> pairs;
-        const auto addEdge = [&](const CaveNode& from, const CaveNode& to,
-                                 const LinkGeometry& link) {
-            const std::pair<uint64_t, uint64_t> key{from.id, to.id};
-            if (std::find(pairs.begin(), pairs.end(), key) != pairs.end())
-                return;
-            pairs.push_back(key);
-            edges.push_back({&from, &to, link});
-        };
-        for (const auto& from : ownerPlan.nodes) {
-            const CaveNode* best = nullptr;
-            double bestLength = std::numeric_limits<double>::max();
-            LinkGeometry bestLink{};
+        // A single trunk between each pair of regions avoids bundles of
+        // overlapping tubes. Both plans are sorted by stable ID, so exact
+        // length ties always choose the same pair.
+        Edge best;
+        for (const auto& from : ownerPlan.nodes)
             for (const auto& to : other.nodes) {
-                const LinkGeometry link = measureLink(topology_, from, to);
-                if (!linkEligible(link, from, to)) continue;
-                if (link.length < bestLength || (link.length == bestLength &&
-                                                 (!best || to.id < best->id))) {
-                    best = &to;
-                    bestLength = link.length;
-                    bestLink = link;
-                }
+                auto link = measureLink(topology_, from, to);
+                if (linkEligible(link, from, to) &&
+                    (!best.from || link.length < best.link.length))
+                    best = {&from, &to, link};
             }
-            if (best) addEdge(from, *best, bestLink);
-        }
-        for (const auto& to : other.nodes) {
-            const CaveNode* best = nullptr;
-            double bestLength = std::numeric_limits<double>::max();
-            LinkGeometry bestLink{};
-            for (const auto& from : ownerPlan.nodes) {
-                const LinkGeometry link = measureLink(topology_, from, to);
-                if (!linkEligible(link, from, to)) continue;
-                if (link.length < bestLength ||
-                    (link.length == bestLength &&
-                     (!best || from.id < best->id))) {
-                    best = &from;
-                    bestLength = link.length;
-                    bestLink = link;
-                }
-            }
-            if (best) addEdge(*best, to, bestLink);
-        }
+        if (best.from) edges.push_back(best);
     }
 
     std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {

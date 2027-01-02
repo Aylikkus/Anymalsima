@@ -177,16 +177,16 @@ struct CaveChunkPlan {
 };
 
 namespace tuning {
-inline constexpr double DensityThreshold = 0.62;
+inline constexpr double DensityThreshold = 0.59;
 inline constexpr int DensityScale = 360;
 inline constexpr int DensityDetailScale = 112;
 inline constexpr double CandidateMargin = 8.0;
 
 inline constexpr int ChamberSlots = 4;
-inline constexpr double ChamberRadiusMin = 10.0;
-inline constexpr double ChamberRadiusMax = 24.0;
+inline constexpr double ChamberRadiusMin = 28.0;
+inline constexpr double ChamberRadiusMax = 68.0;
 inline constexpr double ChamberVerticalMin = 6.0;
-inline constexpr double ChamberVerticalMax = 14.0;
+inline constexpr double ChamberVerticalMax = 32.0;
 
 inline constexpr int JunctionSlots = 2;
 inline constexpr double JunctionDensitySlack = 0.02;
@@ -195,8 +195,8 @@ inline constexpr double JunctionRadiusMax = 8.0;
 inline constexpr double JunctionVerticalMin = 3.0;
 inline constexpr double JunctionVerticalMax = 6.0;
 
-inline constexpr double EntranceChance = 0.10;
-inline constexpr double HillsideEntranceChance = 0.28;
+inline constexpr double EntranceChance = 0.23;
+inline constexpr double HillsideEntranceChance = 0.48;
 inline constexpr int EntranceTries = 4;
 inline constexpr double EntranceDensityThreshold = 0.60;
 inline constexpr int EntranceDeepMin = 48;

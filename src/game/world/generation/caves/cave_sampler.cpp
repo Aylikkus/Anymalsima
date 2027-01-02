@@ -190,7 +190,7 @@ std::vector<PathVertex> buildPath(const PathInput& input) {
     const double drop = std::abs(double(input.endFloor - input.startFloor));
     const double required =
         std::max(horizontal, drop / tuning::MaxFloorGrade + 3.0);
-    const bool coil = horizontal < required * 1.02;
+    const bool coil = horizontal < drop / tuning::MaxFloorGrade;
 
     const double coilRadius =
         std::min(input.maxOffset, 28.0 + unitHash(input.seed, 0x502) * 16.0);
@@ -578,7 +578,8 @@ struct CaveSampler::Impl {
         shape.anchorX = node.x;
         shape.anchorZ = node.z;
         shape.radiusX = node.radius;
-        shape.radiusZ = node.radius;
+        shape.radiusZ =
+            node.radius * lerp(.65, 1., unitHash(shapeSeed, node.id, 0x700));
         shape.verticalRadius = node.verticalRadius;
         shape.centerY = node.centerY;
         shape.seed = node.seed;
@@ -596,7 +597,7 @@ struct CaveSampler::Impl {
                 shape.pillars[size_t(i)] = {
                     std::cos(angle) * node.radius * fraction,
                     std::sin(angle) * node.radius * fraction,
-                    lerp(1.2, 2.4,
+                    lerp(1.2, std::max(2.4, node.radius * .105),
                          unitHash(shapeSeed, node.id, 0x712 + uint64_t(i)))};
             }
         }
@@ -606,7 +607,7 @@ struct CaveSampler::Impl {
             shape.shelf.active = true;
             shape.shelf.dirX = std::cos(angle);
             shape.shelf.dirZ = std::sin(angle);
-            shape.shelf.threshold = -.05 * node.radius;
+            shape.shelf.threshold = .54 * node.radius;
             const int offset =
                 int(unitHash(shapeSeed, node.id, 0x722) * 5.0) - 2;
             shape.shelf.y0 = node.centerY + offset;
@@ -768,69 +769,33 @@ struct CaveSampler::Impl {
                                tuning::PassageHeight, wallAmp,
                                uint32_t(mix64(pairKey ^ 0x4c494e4bULL)), false);
         };
-        // Each node connects to its closest local partner.
-        for (size_t i = 0; i < local.size(); ++i) {
-            size_t best = local.size();
-            double bestDistance = std::numeric_limits<double>::max();
-            for (size_t j = 0; j < local.size(); ++j) {
-                if (i == j) continue;
-                const double dx = local[j].anchor.x - local[i].anchor.x;
-                const double dz = local[j].anchor.z - local[i].anchor.z;
-                const double dy =
-                    double(local[j].anchor.floorY - local[i].anchor.floorY);
-                const double distance = std::sqrt(dx * dx + dz * dz + dy * dy);
-                if (distance > tuning::LocalLinkMaxDistance) continue;
-                if (distance < bestDistance ||
-                    (distance == bestDistance && j < best)) {
-                    bestDistance = distance;
-                    best = j;
-                }
-            }
-            if (best < local.size()) addEdge(i, best);
-        }
-        // Occasional second link from a chamber or junction branch.
-        for (size_t i = 0; i < local.size(); ++i) {
-            if (local[i].node->kind == CaveNodeKind::Entrance) continue;
-            if (unitHash(shapeSeed, local[i].node->id, 0x731) >=
-                tuning::BranchChance)
-                continue;
-            size_t second = local.size();
-            double secondDistance = std::numeric_limits<double>::max();
-            double firstDistance = std::numeric_limits<double>::max();
-            for (size_t j = 0; j < local.size(); ++j) {
-                if (i == j) continue;
-                const double dx = local[j].anchor.x - local[i].anchor.x;
-                const double dz = local[j].anchor.z - local[i].anchor.z;
-                const double distance = std::hypot(dx, dz);
-                if (distance > tuning::LocalLinkMaxDistance * .8) continue;
-                if (distance < firstDistance) {
-                    secondDistance = firstDistance;
-                    second = j;
-                    firstDistance = distance;
-                } else if (distance < secondDistance) {
-                    secondDistance = distance;
-                    second = j;
-                }
-            }
-            if (second < local.size()) addEdge(i, second);
-        }
-        // Occasional vertical link between stacked nodes that overlap
-        // horizontally: the corridor builder turns the drop into a walkable
-        // switchback/coil instead of a sheer shaft.
-        for (size_t i = 0; i < local.size(); ++i) {
-            for (size_t j = i + 1; j < local.size(); ++j) {
-                const double horizontal =
-                    std::hypot(local[j].anchor.x - local[i].anchor.x,
-                               local[j].anchor.z - local[i].anchor.z);
-                const int vertical =
-                    std::abs(local[j].anchor.floorY - local[i].anchor.floorY);
-                if (horizontal > tuning::VerticalLinkHorizontal || vertical < 8)
-                    continue;
-                if (unitHash(shapeSeed, local[i].node->id, local[j].node->id,
-                             0x732) >= tuning::VerticalLinkChance)
-                    continue;
-                addEdge(i, j);
-            }
+        // Minimum spanning tree over the actual floors. Prefer long,
+        // gradual traverses over coils between vertically adjacent halls.
+        std::vector<bool> joined(local.size());
+        if (!local.empty()) joined[0] = true;
+        for (size_t k = 1; k < local.size(); ++k) {
+            double best = std::numeric_limits<double>::max();
+            size_t a = 0, b = 0;
+            for (size_t i = 0; i < local.size(); ++i)
+                if (joined[i])
+                    for (size_t j = 0; j < local.size(); ++j)
+                        if (!joined[j]) {
+                            const auto& p = local[i].anchor;
+                            const auto& q = local[j].anchor;
+                            const double run = std::hypot(p.x - q.x, p.z - q.z);
+                            const double required =
+                                std::abs(p.floorY - q.floorY) /
+                                tuning::MaxFloorGrade;
+                            const double cost =
+                                run + 1.6 * std::max(0., required - run);
+                            if (cost < best) {
+                                best = cost;
+                                a = i;
+                                b = j;
+                            }
+                        }
+            joined[b] = true;
+            addEdge(a, b);
         }
 
         // Dead-end spurs grow from some junctions and chambers into rock.
@@ -894,9 +859,7 @@ struct CaveSampler::Impl {
             const DeepAnchor from = anchorForId(connection.fromId);
             const DeepAnchor to = anchorForId(connection.toId);
             if (!from.valid || !to.valid) continue;
-            const double halfWidth =
-                std::clamp(.42 * connection.radius, tuning::PassageHalfWidthMin,
-                           tuning::PassageHalfWidthMax);
+            const double halfWidth = connection.radius;
             const int height =
                 tuning::PassageHeight +
                 (unitHash(shapeSeed, connection.id, 0x751) > .55 ? 1 : 0);
@@ -1061,8 +1024,16 @@ struct CaveSampler::Impl {
                                 wallNoise(noise, wx, shape.centerY + 5.0, wz);
                             vertical *= .86 + .28 * vnoise;
                             if (vertical < .5) continue;
+                            // Broad building ground, terraced towards the
+                            // walls.
+                            const double rim =
+                                std::clamp((norm / rough - .55) / .45, 0., 1.);
                             int lo =
-                                int(std::llround(shape.centerY - vertical));
+                                shape.centerY -
+                                int(std::ceil(shape.verticalRadius)) +
+                                int(std::round(rim * rim *
+                                                   shape.verticalRadius * .72 +
+                                               norm * (n - .5) * 5));
                             int hi =
                                 int(std::llround(shape.centerY + vertical));
                             if (hi < lo) continue;

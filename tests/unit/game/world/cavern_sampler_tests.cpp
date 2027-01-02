@@ -126,7 +126,10 @@ WalkResult walkFlood(
                 auto air = [&](int y) {
                     return y > terrain.surfaceY || col.containsAir(y);
                 };
-                if (!air(nextFloor) || !air(nextFloor + 1)) continue;
+                const int head = std::max(floor, nextFloor) + 1;
+                if (!air(head) || (head <= sampler.terrainAt(x, z).surfaceY &&
+                                   !cache.column(x, z).containsAir(head)))
+                    continue;
                 const auto state = std::make_tuple(nx, nz, nextFloor);
                 if (result.floors.insert(state).second) queue.push_back(state);
             }
@@ -303,6 +306,27 @@ TEST(cavern_sampler_disjoint_intervals_stacked_rooms_and_roof) {
         const auto repeat2 = sampler.buildChunk(0, 0);
         CHECK(fieldEquals(repeat, repeat2));
     }
+}
+
+TEST(cavern_multi_exit_walk) {
+    auto planner = plannerFor(false, 12, 4242, flatTerrain());
+    caves::CaveSampler sampler(planner);
+    FieldCache cache(sampler);
+    // Meet in the middle so broad side halls cannot exhaust the search
+    // before the long climb up to the other surface.
+    auto from = [&](int rx, int rz) {
+        for (auto n : planner.regionPlan(rx, rz).nodes) {
+            if (n.kind != caves::CaveNodeKind::Entrance) continue;
+            auto starts = mouthStarts(sampler, cache, n);
+            CHECK(!starts.empty());
+            return walkFlood(sampler, cache, starts, 0, 100000, false);
+        }
+        throw std::runtime_error("missing entrance");
+    };
+    const auto north = from(4, 1), south = from(4, 3);
+    CHECK(std::ranges::any_of(north.floors, [&](auto p) {
+        return std::get<2>(p) < 330 && south.floors.contains(p);
+    }));
 }
 
 TEST(cavern_sampler_entrance_descent_junction_and_dead_ends) {
