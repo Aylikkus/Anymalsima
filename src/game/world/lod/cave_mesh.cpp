@@ -2,9 +2,11 @@
 
 #include "world/flora/cave_flora.hpp"
 #include "world/flora/flora_generator.hpp"
+#include "world/generation/caves/floor_shapes.hpp"
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/lighting/block_light_propagator.hpp"
 #include "world/save/chunk_codec.hpp"
+#include "world/voxels/tile_piece.hpp"
 
 namespace caves {
 std::vector<TilePos> visibleCells(const Fields& fields, int cx, int cz,
@@ -294,6 +296,35 @@ void appendWalls(ChunkMesh& mesh, ChunkCoord coord, const World& world,
                uint32_t(slab.chroma ? (*slab.chroma)[i * 2] : 128) << 16 |
                uint32_t(slab.chroma ? (*slab.chroma)[i * 2 + 1] : 128) << 24;
     };
+    // Slopes keep their exact planes even when neighbouring flat faces
+    // merge. Include the halo so a cube bordering a ramp exposes the
+    // triangular part of its wall, including across chunk boundaries.
+    TileShape shapes[18][18][18]{};
+    FloorShapes floors(*world.caverns);
+    for (int z = -1; z <= 16; ++z)
+        for (int x = -1; x <= 16; ++x) {
+            const auto& col = columnAt(x, z);
+            for (auto room : col.air) {
+                const int y = room.minY - 1 - by;
+                if (y < 0 || y >= 16 || cells[x + 1][y + 1][z + 1] != Rock ||
+                    cells[x + 1][y + 2][z + 1] != Void)
+                    continue;
+                shapes[x + 1][y + 1][z + 1] =
+                    floors.at(bx + x, room.minY, bz + z);
+            }
+        }
+    auto polygon = [&](int x, int y, int z, std::span<const Vec3> points,
+                       Vec3 n, uint32_t light) {
+        if (points.size() < 3) return;
+        const uint32_t first = mesh.vertices.size();
+        const float material = float(ground.materialAt(bx + x, by + y, bz + z));
+        for (auto p : points)
+            mesh.vertices.push_back({p.x + x, p.y + y, p.z + z, n.x, n.y, n.z,
+                                     0, 0, 0, -1, 2, material, light});
+        for (unsigned i = 2; i < points.size(); ++i)
+            mesh.indices.insert(mesh.indices.end(),
+                                {first, first + i - 1, first + i});
+    };
     // A coarse face is accepted only for a uniform footprint. Mixed
     // occupancy, openings and layer boundaries refine to individual tiles.
     for (int axis = 0; axis < 3; axis++)
@@ -308,8 +339,54 @@ void appendWalls(ChunkMesh& mesh, ChunkCoord coord, const World& world,
                         p[u] = a + 1;
                         p[v] = b + 1;
                         if (cells[p[0]][p[1]][p[2]] != Rock) continue;
+                        const auto shape = shapes[p[0]][p[1]][p[2]];
+                        const int x = p[0] - 1, y = p[1] - 1, z = p[2] - 1;
                         p[axis] += sign;
+                        const auto across = shapes[p[0]][p[1]][p[2]];
+                        if (axis != 1 && (shape.code() || across.code())) {
+                            if (!across.code() &&
+                                cells[p[0]][p[1]][p[2]] != Void)
+                                continue;
+                            const auto face = Face(axis * 2 + (sign < 0));
+                            const auto side =
+                                tile_geometry::boundaryFace(shape, face);
+                            if (!side) continue;
+                            const auto points =
+                                std::span(side->vertices).first(side->count);
+                            const auto n = side->plane.normal;
+                            const auto light =
+                                lighting(p[0] - 1, y + int(across.code() != 0),
+                                         p[2] - 1);
+                            if (!across.code()) {
+                                polygon(x, y, z, points, n, light);
+                                continue;
+                            }
+                            tile_geometry::CellGeometry neighbour;
+                            neighbour.tryAdd({1, 1, across});
+                            for (auto opening : neighbour.boundaryOpenings(
+                                     Face(uint8_t(face) ^ 1))) {
+                                for (auto& point : opening) point = point + n;
+                                polygon(x, y, z,
+                                        tile_geometry::clipToFace(
+                                            points, opening, n * -1),
+                                        n, light);
+                            }
+                            continue;
+                        }
                         if (cells[p[0]][p[1]][p[2]] != Void) continue;
+                        if (axis == 1 && sign > 0 && shape.code()) {
+                            const auto top = tile_geometry::surface(shape);
+                            const auto light = lighting(x, y + 1, z);
+                            for (unsigned i = 0; i < top.count; ++i) {
+                                const auto& face = top.faces[i];
+                                if (face.plane.normal.y > 0)
+                                    polygon(x, y, z,
+                                            std::span(face.vertices)
+                                                .first(face.count),
+                                            face.plane.normal, light);
+                            }
+                            continue;
+                        }
                         const auto light =
                             lighting(p[0] - 1, p[1] - 1, p[2] - 1);
                         p[axis] -= sign;

@@ -148,7 +148,7 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                                 continue;
                             }
                             if (baseline.carved(y)) continue;
-                            if (y == surface) shape = baseline.groundShape;
+                            shape = baseline.terrainShape(y);
                         }
                         ground = y;
                         block =
@@ -292,7 +292,8 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                             const auto expected = chunks.generatedTerrainBlock(
                                 cx, cz, column, worldY);
                             if (tile.block_id != expected ||
-                                chunk->shapeAt(cell).code()) {
+                                chunk->shapeAt(cell) !=
+                                    column.terrainShape(worldY)) {
                                 if (expected) removed.push_back(cell);
                                 if (tile.isSolid()) {
                                     part.setCell(cell, tile,

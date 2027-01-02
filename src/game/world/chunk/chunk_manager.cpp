@@ -259,11 +259,10 @@ bool differsFromGeneration(const Chunk& chunk, ChunkCoord coord,
                 if (!expected)
                     expected = featureIceBlock(region, column, worldY, iceBlock,
                                                snowBlock);
-                const auto expectedShape =
-                    ground ? (worldY == column.surface_y ? column.groundShape
-                                                         : TileShape{})
-                    : structures ? structures->shapeAt(cell)
-                                 : TileShape{};
+                const auto expectedShape = ground ? column.terrainShape(worldY)
+                                           : structures
+                                               ? structures->shapeAt(cell)
+                                               : TileShape{};
                 if (block != expected || shape != expectedShape) return true;
                 if (explicitPieces || (!ground && structures &&
                                        structures->pieces.contains(cell))) {

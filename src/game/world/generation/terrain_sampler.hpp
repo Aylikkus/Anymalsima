@@ -521,6 +521,14 @@ struct ColumnGenerationInput {
 
     std::shared_ptr<const caves::CaveColumnAir> air;
     uint8_t caveSoil = 0;
+    std::array<TileShape, caves::MaxCaveColumnIntervals> caveShapes{};
+    TileShape terrainShape(int y) const {
+        if (y == surface_y) return groundShape;
+        if (air)
+            for (int i = 0; i < air->count; ++i)
+                if (air->intervals[i].minY == y + 1) return caveShapes[i];
+        return {};
+    }
     bool carved(int y) const { return air && air->containsAir(y); }
 
     // Water occupies the space above the floor, not above a projecting roof.

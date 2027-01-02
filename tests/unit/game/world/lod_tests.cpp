@@ -1898,6 +1898,84 @@ TEST(lod_camera_keeps_precision_at_far_world_corner) {
     CHECK(after[14] != before[14]);
 }
 
+TEST(cavern_natural_ramps) {
+    test::Assets assets;
+    constexpr int dx[]{0, 1, 0, -1}, dz[]{1, 0, -1, 0};
+    for (bool sphere : {false, true}) {
+        auto world = worldForLod(8, 8);
+        if (sphere) world.setShape(WorldShape::SphereOctahedral);
+        world.generatorVersion = WorldMeta::GeneratorVersion;
+        world.genSettings.seed = 4242;
+        world.ensureCaverns();
+        SurfaceSampler surface(world, assets);
+        bool seam = false, proxy = false;
+        for (unsigned rz = 0; rz < 8 && !seam; ++rz)
+            for (unsigned rx = 0; rx < 8 && !seam; ++rx) {
+                auto plan = world.caverns->planner().regionPlan(rx, rz);
+                if (plan.nodes.empty()) continue;
+                const auto terrain =
+                    TerrainNeighborhood::capture(world, {rx, rz}, assets);
+                TerrainSampler sampler(terrain);
+                for (const auto& node : plan.nodes) {
+                    const unsigned cx = unsigned(node.x) / 16,
+                                   cz = unsigned(node.z) / 16;
+                    const auto columns = sampler.columns(cx, cz);
+                    for (int z = 0; z < 16; ++z)
+                        for (int x = 0; x < 16; ++x) {
+                            const auto& c = columns.columns[z * 16 + x];
+                            if (!c.air) continue;
+                            for (auto room : *c.air) {
+                                const int y = room.minY - 1;
+                                const auto shape = c.terrainShape(y);
+                                if (y >= c.surface_y || !shape.code()) continue;
+                                CHECK(room.height() >= 2);
+                                CHECK(!c.carved(y - 1));
+                                if (shape.profile() != TileShapeProfile::Ramp)
+                                    continue;
+                                const int d = int(shape.facing());
+                                const int lx = x - dx[d], lz = z - dz[d];
+                                const auto low = world.caverns->column(
+                                    int(cx) * 16 + lx, int(cz) * 16 + lz);
+                                CHECK(low.supportsFeet(y));
+                                const bool across =
+                                    lx < 0 || lx >= 16 || lz < 0 || lz >= 16;
+                                if (proxy && !across) continue;
+                                Chunk chunk{};
+                                ChunkCoord coord{cx, unsigned(y) / 16, cz};
+                                LocationGenerator{}.generateChunk(
+                                    chunk, coord, {rx * 8, 0, rz * 8},
+                                    world.regions[rz * 8 + rx],
+                                    {{RegionLayerType::Soil, 1, 1024, 0, 0, 0}},
+                                    {}, &columns);
+                                const auto cell = Chunk::cell(x, y % 16, z);
+                                CHECK(chunk.shapeAt(cell) == shape);
+                                CHECK(chunk.tiles[z][y % 16][x].isSolid());
+                                CHECK(close(*tile_geometry::supportHeight(
+                                                shape, .5f, .5f),
+                                            .5f));
+                                if (!proxy) {
+                                    for (int spacing : {2, 4}) {
+                                        ChunkMesh mesh;
+                                        caves::appendWalls(mesh, coord, world,
+                                                           surface, nullptr,
+                                                           spacing, {});
+                                        CHECK(std::ranges::any_of(
+                                            mesh.vertices, [](auto v) {
+                                                return v.ny > 0 && v.ny < 1;
+                                            }));
+                                    }
+                                    proxy = true;
+                                }
+                                if (across) seam = true;
+                            }
+                        }
+                    if (seam) break;
+                }
+            }
+        CHECK(proxy && seam);
+    }
+}
+
 TEST(cavern_atlas_openings) {
     auto world = worldForLod(16, 16);
     for (auto& r : world.regions)

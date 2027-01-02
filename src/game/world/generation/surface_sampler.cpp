@@ -4,6 +4,7 @@
 
 #include "items/ground_cover.hpp"
 #include "world/flora/grass.hpp"
+#include "world/generation/caves/floor_shapes.hpp"
 #include "world/generation/features/ice_profile.hpp"
 #include "world/generation/ground_cover_climate.hpp"
 #include "world/generation/location_generator.hpp"
@@ -810,7 +811,8 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
     if (auto it = mouths.find(key); it != mouths.end()) {
         result.surfaceY = result.floorY = it->second;
         result.soil = {};
-        result.groundShape = {};
+        result.groundShape =
+            caves::FloorShapes(*world.caverns).at(x, result.surfaceY + 1, z);
     }
     result.material = material(data, result, x, result.surfaceY, z);
     // The smooth LOD uses one side material per column. Use the sediment

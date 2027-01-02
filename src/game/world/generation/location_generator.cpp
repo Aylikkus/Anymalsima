@@ -208,11 +208,16 @@ void LocationGenerator::generateChunk(
             if (column && column->air)
                 for (const auto range : *column->air) {
                     const int anchor = range.minY - 1 - chunkBaseY;
-                    if (column->caveSoil && anchor >= 0 &&
-                        anchor < Chunk::SIZE_Y &&
-                        column->air->soilAt(range.minY - 1))
-                        chunk.tiles[localZ][anchor][localX].block_id =
-                            column->caveSoil;
+                    if (anchor >= 0 && anchor < Chunk::SIZE_Y) {
+                        auto& tile = chunk.tiles[localZ][anchor][localX];
+                        if (column->caveSoil &&
+                            column->air->soilAt(range.minY - 1))
+                            tile.block_id = column->caveSoil;
+                        const auto slope = column->terrainShape(range.minY - 1);
+                        if (slope.code() && tile.isSolid())
+                            chunk.setCell(Chunk::cell(localX, anchor, localZ),
+                                          tile, slope);
+                    }
                     for (int y = std::max(chunkBaseY, range.minY);
                          y <=
                          std::min(chunkBaseY + Chunk::SIZE_Y - 1, range.maxY);

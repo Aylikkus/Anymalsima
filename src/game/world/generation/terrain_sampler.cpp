@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "features/landform_program.hpp"
+#include "world/generation/caves/floor_shapes.hpp"
 #include "world/generation/features/ice_profile.hpp"
 #include "world/generation/features/soil_effects.hpp"
 #include "world/generation/layers_generator.hpp"
@@ -2227,6 +2228,9 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                                }));
     const auto caves =
         data.caverns ? data.caverns->chunk(chunkX, chunkZ) : nullptr;
+    std::optional<caves::FloorShapes> slopes;
+    if (caves && !caves->empty() && data.naturalShapes())
+        slopes.emplace(*data.caverns);
     ChunkColumnInputs out;
     for (int z = 0; z < Chunk::SIZE_Z; ++z)
         for (int x = 0; x < Chunk::SIZE_X; ++x) {
@@ -2306,12 +2310,17 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 if (!air.empty()) {
                     column.air = {caves, &air};
                     column.caveSoil = data.regions[12].caveSoil;
+                    if (slopes)
+                        for (int i = 0; i < air.count; ++i)
+                            column.caveShapes[i] =
+                                slopes->at(originX + x, air.intervals[i].minY,
+                                           originZ + z);
                     if (air.containsAir(terrain.surface_y)) {
                         column.surface_y =
                             air.intervals[air.count - 1].minY - 1;
                         column.soil = {};
                         column.snowDepth = 0;
-                        column.groundShape = {};
+                        column.groundShape = column.caveShapes[air.count - 1];
                     }
                 }
             }

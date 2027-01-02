@@ -25,6 +25,16 @@ can interrupt a route, so some entrances lead to isolated systems.
 Run `game.world.cavern_multi_exit_walk` to check travel between distinct
 mouths over supported terrain on a flat dry Torus with seed 4242.
 
+### Natural ramps
+
+Each walking elevation uses the same ramp and corner rules as the surface.
+The sampler compares nearby air intervals across chunk edges. It leaves deep
+drops, low gaps and single-block shelves over a lower cave intact. The slope
+belongs to the supporting rock or soil tile even when the air starts in the
+next vertical chunk. Distant meshes keep the slope planes and clip adjoining
+walls against them. Run `game.world.cavern_natural_ramps` to check both world
+shapes, including a downhill step across a chunk boundary.
+
 ### Underground soil
 
 A three-dimensional noise field places a single layer of loam under sheltered
