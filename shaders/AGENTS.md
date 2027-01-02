@@ -83,6 +83,12 @@ half-open slab range. A zero A covers the full height of detailed ground.
 `u_sky_occlusion_origin` with `surfaceStructureSky`, manually bilinearly
 samples the 8-tile `SkyDiffuseMap` texels and interpolates between its ground
 and reference heights. Missing or out-of-window data returns zero fill.
+`block.frag` passes the cavity flag so cells well below the local ground
+height receive no diffuse sky from the coarse map while their detailed
+diffuse volume is not ready; `terrain_lod.frag` keeps the two-argument form
+because the coarse map only describes exterior terrain there.
+`surfaceCaveFog` in `world_surface.sh` fades cave-proxy fragments toward a
+darkened copy of their own shaded colour rather than the sky horizon.
 `foliage.frag` and `world_item.frag` receive the CPU-sampled diffuse value
 through their per-instance/per-probe data, so they only declare the bound
 sampler for `LightRenderer::appendUniforms`.

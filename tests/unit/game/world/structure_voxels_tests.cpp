@@ -511,6 +511,8 @@ TEST(sky_diffuse_map_geometry) {
     map.build(eye, eye, ground, top, solid);
     CHECK(map.valid());
     CHECK(map.exposure(centre, 100, centre) > .95f);
+    CHECK(map.exposure(centre, 90, centre) == 0.f);
+    CHECK(map.exposure(centre, 99, centre) > .9f);
     CHECK(map.exposure(-1e6, 100, -1e6) == 0.f);
     CHECK(SkyDiffuseMap{}.exposure(centre, 100, centre) == 0.f);
 

@@ -22,7 +22,11 @@ StructureLod::StructureLod(const World& world, IAssets& assets,
       mesher(assets),
       budget(budget),
       voxelBudget(budget * 4),
-      viewDistance(viewDistance) {}
+      viewDistance(viewDistance) {
+    if (world.caverns)
+        farCaves = std::make_unique<caves::FarLod>(world, assets, pool, inputs,
+                                                   budget * 3, viewDistance);
+}
 
 StructureLod::~StructureLod() {
     for (auto& [_, job] : scans) job.wait();
@@ -517,6 +521,10 @@ void StructureLod::update(Vec3d eye, const TileBox& fullDetail,
     requestStructures();
     collect();
     scanCaves(eye);
+    if (!farCaves && world.caverns)
+        farCaves = std::make_unique<caves::FarLod>(world, assets, pool, inputs,
+                                                   budget * 3, viewDistance);
+    if (farCaves) farCaves->update(eye, caveViewportHeight);
     choose(eye);
     request();
 }
@@ -979,6 +987,9 @@ size_t StructureLod::upload(IRenderer& renderer, size_t limit,
     const bool released = releaseRetired(hidden);
     uploaded += rebuildGroups(renderer, limit > uploaded ? limit - uploaded : 0,
                               released);
+    if (farCaves)
+        uploaded +=
+            farCaves->upload(renderer, limit > uploaded ? limit - uploaded : 0);
     return uploaded;
 }
 
@@ -1097,7 +1108,7 @@ size_t StructureLod::backlog() const {
                                 s.built->revision != s.wanted->revision);
         });
     return scans.size() + pendingColumns.size() + previews.size() +
-           pendingStructures +
+           pendingStructures + (farCaves ? farCaves->backlog() : 0) +
            std::count_if(wanted.begin(), wanted.end(), [&](const auto& c) {
                if (deferred.contains(c)) return false;
                const auto it = proxies.find(c);

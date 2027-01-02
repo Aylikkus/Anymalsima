@@ -247,7 +247,13 @@ camera; distant use remains conservative there.
 
 Terrain LOD, joins and structure slabs sample the diffuse map in `block.frag`
 and `terrain_lod.frag` beside the occluder map; the water attenuation, direct
-sun gate and artificial light remain separate. `foliage_light::sampleSky`
+sun gate and artificial light remain separate. `block.frag` requests the
+cavity-safe variant, which returns no fill for points more than two tiles
+below the local ground height: the coarse map has no cave cavities, so a
+loaded cave chunk would otherwise borrow the surface's daylight until its
+detailed diffuse volume arrived. `SkyDiffuseMap::exposure` applies the same
+below-ground rule for foliage and item probes; `terrain_lod.frag` keeps the
+exterior behavior for cliff walls. `foliage_light::sampleSky`
 combines direct sky with the coarse diffuse map for plants, tree crowns and
 world items. Foliage instances carry diffuse exposure in a fifth instance
 vector; item probes pack it into two extra probe slots. `SkyHeightMap`

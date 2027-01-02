@@ -52,6 +52,7 @@ add_library(game
     world/generation/surface_sampler.cpp
     world/lod/terrain_lod.cpp
     world/lod/cave_mesh.cpp
+    world/lod/cave_lod.cpp
     world/lod/terrain_lod_manager.cpp
     world/lod/structure_lod.cpp
     world/voxels/tile_shape.cpp

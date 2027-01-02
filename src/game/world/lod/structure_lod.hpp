@@ -22,6 +22,7 @@
 #include "world/generation/surface_sampler.hpp"
 #include "world/lighting/light_shadow_math.hpp"
 #include "world/lighting/light_sources.hpp"
+#include "world/lod/cave_lod.hpp"
 #include "world/structures/structure_voxels.hpp"
 #include "world/topology/surface_sun_uniforms.hpp"
 
@@ -60,6 +61,7 @@ class StructureLod {
                                       detailRadius + 4, detailRadius + 8);
         if (radius != caveRadius) scanCentre.x = UINT_MAX;
         caveRadius = radius;
+        caveViewportHeight = viewportHeight;
     }
     void update(Vec3d eye, const TileBox& fullDetail,
                 std::shared_ptr<const EditMap> snapshot,
@@ -96,7 +98,7 @@ class StructureLod {
         surfaceSuns.beginFrame();
         const SurfaceTopology topology =
             world.isSphere() ? world.topology() : SurfaceTopology{};
-        forEachDrawn(hidden, [&](const Drawable& d) {
+        const auto drawOne = [&](const Drawable& d) {
             forEachImage(
                 d, eye.x, eye.z, camera.viewDistance,
                 [&](double x, double z, bool rotate) {
@@ -126,7 +128,13 @@ class StructureLod {
                         d.mesh->get(), shader, std::move(bound), false,
                         std::move(transform), DrawLayer::GAME);
                 });
-        });
+        };
+        forEachDrawn(hidden, drawOne);
+        if (farCaves)
+            farCaves->forEachDrawable([&](const caves::FarLod::Drawable& d) {
+                drawOne(
+                    Drawable{d.mesh, 0, d.x0, d.y0, d.z0, d.width, d.bounds});
+            });
     }
     // Shadow caster pass of one light cube face (LightShadows): slabs inside
     // the light's sphere and the face frustum (light-relative coordinates).
@@ -136,7 +144,7 @@ class StructureLod {
                     const std::string* shader,
                     const std::vector<ShaderProperty*>& uniforms, uint16_t view,
                     HiddenFn&& hidden) {
-        forEachDrawn(hidden, [&](const Drawable& d) {
+        const auto shadowOne = [&](const Drawable& d) {
             forEachImage(
                 d, light[0], light[2], radius,
                 [&](double x, double z, bool rotate) {
@@ -168,10 +176,17 @@ class StructureLod {
                                             std::vector(uniforms), false,
                                             std::move(transform), view);
                 });
-        });
+        };
+        forEachDrawn(hidden, shadowOne);
+        if (farCaves)
+            farCaves->forEachDrawable([&](const caves::FarLod::Drawable& d) {
+                shadowOne(
+                    Drawable{d.mesh, 0, d.x0, d.y0, d.z0, d.width, d.bounds});
+            });
     }
     size_t residentBytes() const {
-        return resident + voxelResident + retiredBytes;
+        return resident + voxelResident + retiredBytes +
+               (farCaves ? farCaves->residentBytes() : 0);
     }
     // World X of chunk column cx at its copy nearest refX.
     double drawX(unsigned cx, double refX) const {
@@ -511,6 +526,8 @@ class StructureLod {
     // Wanted slabs, nearest first.
     std::vector<ChunkCoord> wanted;
     void scanCaves(Vec3d eye);
+    std::unique_ptr<caves::FarLod> farCaves;
+    float caveViewportHeight = 10.f;
     std::unordered_set<ChunkCoord> caveSlabs, deferred;
     std::unordered_map<ChunkCoord, std::vector<TilePos>> caveColumns;
     std::unordered_map<ChunkCoord, std::future<std::vector<TilePos>>> scans;

@@ -243,6 +243,9 @@ float SkyDiffuseMap::exposure(double x, double y, double z) const {
     };
     const float ground = channel(0), upper = channel(1);
     const float groundY = channel(2), upperY = channel(3);
+    // The coarse map has no cave cavities. Below the local ground only the
+    // detailed diffuse volume knows the real fill, so stay dark here.
+    if (y < groundY - 2.0) return 0;
     const float span = std::max(upperY - groundY, 1.f);
     const float k = std::clamp(float((y - groundY) / span), 0.f, 1.f);
     return ground + (upper - ground) * k;

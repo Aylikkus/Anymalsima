@@ -212,10 +212,22 @@ queries and saved edits agree on carved air. `World::ensureCaverns()` attaches
 4-tile occupancy cells are flood-reachable from the camera, mouths and mined
 edits, inward rock faces are meshed at spacing 2/4 with T-junction overlap, and
 cave proxies share the structure upload budget with deferred retries and
-handoff to detailed chunks. `appendWalls` caches roof-aware sky and voxel
-block light in the proxy vertex colours consumed by `block.frag`; cave light
-sources refresh when `LightSourceRegistry` changes. `SurfaceSampler` refines
-surface patches only around entrance openings. The F3 `DEV_BUILD` panel's
+handoff to detailed chunks. `appendWalls` classifies open-mouth cavern air as
+a cavity before the exterior surface so entrance shafts keep their inward
+walls and sky exposure. `world/lod/cave_lod.*` adds the far simplified cave
+shell on the terrain-style 128–2048-tile patch lattice out to the preset view
+distance (including the High preset's multi-kilometre range). It builds
+conservative ellipsoid/capsule occupancy from planner region nodes and owned
+connections, emits inward rock faces with the same cave vertex encoding, and
+shares the structure residency and upload budgets; its per-region plan and
+shape caches keep selection independent of voxel chunk fields.
+`appendWalls` and `cave_lod` cache roof-aware sky and voxel block light in the
+proxy vertex colours consumed by `block.frag`; cave light sources refresh when
+`LightSourceRegistry` changes. `SkyDiffuseMap::exposure` and the block
+shader's cavity-aware `surfaceDiffuseSky` return no diffuse sky well below
+the exterior ground height, keeping newly loaded cave chunks dark until
+their detailed diffuse volumes publish. `SurfaceSampler` refines surface
+patches only around entrance openings. The F3 `DEV_BUILD` panel's
 `Night vision` toggle feeds `u_viewer_vision` through `LightRenderer` and
 lifts dark surfaces before fog without changing light voxels or saves.
 

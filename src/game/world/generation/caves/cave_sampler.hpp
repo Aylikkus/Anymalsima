@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "world/consts.hpp"
+#include "world/generation/caves/cave_path.hpp"
 #include "world/generation/caves/cave_plan.hpp"
 #include "world/topology/surface_topology.hpp"
 
@@ -52,6 +53,22 @@ struct CaveColumnAir {
 
     const CaveAirInterval* begin() const { return intervals.data(); }
     const CaveAirInterval* end() const { return intervals.data() + count; }
+};
+
+// Simplified geometry handed to the distant cave LOD. It mirrors the exact
+// sampler's owner shapes (so far walls follow the same corridors and mouth
+// routes) while the LOD may rasterize chambers as conservative ellipsoids.
+struct CaveLodShape {
+    enum class Type : uint8_t { Chamber, Corridor };
+    Type type = Type::Chamber;
+    double anchorX = 0, anchorZ = 0;
+    double radiusX = 0, radiusZ = 0, verticalRadius = 0;
+    int centerY = 0;
+    std::vector<path::PathVertex> path;
+    double wallNoiseAmplitude = 0;
+    bool opensRoof = false;
+    double minX = 0, maxX = 0, minZ = 0, maxZ = 0;
+    int minY = 0, maxY = -1;
 };
 
 // Air intervals of one canonical chunk, indexed by the canonical chunk's
@@ -163,6 +180,8 @@ class Fields {
     bool entrance(int x, int z, int surface) const;
     // Resolved catalog ID for an open entrance, or -1 for a rejected site.
     int entranceFeature(const CaveNode& node) const;
+    // Exact owner shapes converted for the distant simplified cave shell.
+    std::vector<CaveLodShape> farShapes(int64_t regionX, int64_t regionZ) const;
     const CavePlanner& planner() const;
 
    private:

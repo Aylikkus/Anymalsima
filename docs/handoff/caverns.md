@@ -325,6 +325,50 @@ refreshes affected slabs when the registry changes.
 `cavern_mesh_stacked_light_and_seal` verifies stacked rooms, a sealed roof, a
 shaft and a lamp reaching only the connected lower level on Torus and Sphere.
 
+### Far cave LOD and streaming agreement
+
+`world/lod/cave_lod.*` adds the long-range simplified cave shell. Patches use
+the terrain quadtree lattice (128-tile finest patches at spacing 4 through
+2048-tile roots) and are selected out to the active preset's terrain view
+distance, so High covers the multi-kilometre surface range. Each patch converts
+the sampler's exact owner shapes (chambers, local tree links, spurs and owned
+connections, including accepted mouth routes) into conservative ellipsoid and
+corridor occupancy, clips that occupancy against the actual local terrain roof
+so far geometry never protrudes above hills, and greedy-meshes inward rock
+faces into the patch-local vertices consumed by `block.frag`'s cave-proxy
+path. Vertical occupancy uses four-tile cells so roof clipping stays inside the
+rock cover, and entrance shapes from the exact sampler keep their open-roof
+columns open to the actual terrain surface (other far tunnel cells stay
+roofed). A shared
+bounded plan and patch-shape cache avoids rebuilding region data across
+overlapping jobs; uploaded patches stay within the structure upload/residency
+accounting and evict farthest geometry under pressure.
+`cavern_far_lod_patch_from_region_plan` checks deterministic inward winding,
+bounds, materials and terrain clipping on Torus and Sphere;
+`cavern_far_lod_reaches_surface_range` checks selection reaches past 6 km at
+the surface High range.
+
+Three rendering defects were fixed alongside the far path:
+
+- `visibleWalls` now floods every connected occupancy cell within its radius
+  instead of only outward from the eye, so cave walls around bends and
+  switchbacks are not omitted.
+- `appendWalls::cellAt` checks cavern air before the lowered open-mouth
+  surface height, keeping the mouth shaft walls and daylight opening instead
+  of treating the entire shaft as outside.
+- `SkyDiffuseMap::exposure` and the block program's cavity-aware
+  `surfaceDiffuseSky` return zero below the local exterior ground height.
+  Loaded cave chunks no longer borrow the surface diffuse fill before their
+  detailed diffuse volume arrives, removing the initial light disagreement
+  with cave proxies and settled chunks.
+
+Cave faces use `surfaceCaveFog`, which fades distant rock toward a near-black
+tint of its own shaded colour instead of the exterior sky horizon, so far
+walls no longer read as open sky underground. `WeatherRenderer` also skips
+near precipitation and the distant curtain when the eye lies under a solid
+terrain roof (unless the column is an open cave mouth), preventing rain and
+snow from drawing across cave interiors.
+
 ## 8. Add Night vision to the F3 dev panel
 
 Add a **Night vision** checkbox in `src/game/states/dev_panel.cpp` under

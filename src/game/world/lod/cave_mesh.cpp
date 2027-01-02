@@ -42,9 +42,10 @@ std::unordered_set<ChunkCoord> visibleWalls(
     const SurfaceTopology& topology, Vec3d eye, int radius,
     const std::unordered_map<ChunkCoord, std::vector<TilePos>>& columns,
     const EditMap* edits) {
-    // Work in the signed chart. A line of sight through the four-tile grid
-    // can only move outwards on each axis. Allow one cell of backtracking
-    // near the viewer and seed exposed openings even when seen from outside.
+    // Work in the signed chart. Flood every connected four-tile occupancy
+    // cell within the limb so walls around a bend, switchback or diagonal
+    // chamber are selected too. A strictly outward-only flood left holes
+    // wherever a cave doubled back on the viewer.
     std::unordered_set<TilePos> vacant;
     std::deque<TilePos> queue;
     const TilePos focus{int(std::floor(eye.x / 4)), int(std::floor(eye.y / 4)),
@@ -83,10 +84,6 @@ std::unordered_set<ChunkCoord> visibleWalls(
         for (const auto& d : voxel_light::Steps) {
             TilePos q{p.x + d[0], p.y + d[1], p.z + d[2]};
             slab(q);
-            if ((p.x - focus.x) * d[0] + (p.y - focus.y) * d[1] +
-                    (p.z - focus.z) * d[2] <
-                -1)
-                continue;
             if (vacant.erase(q)) queue.push_back(q);
         }
     }
@@ -150,8 +147,12 @@ void appendWalls(ChunkMesh& mesh, ChunkCoord coord, const World& world,
             if (wy <= c.top && c.edit->suppresses(c.x % 16, wy, c.z % 16))
                 return Void;
         }
+        // Check carved cavern air before the surface cut. An open mouth
+        // lowers c.top to its floor, but the air column above it is still a
+        // cavity whose side walls need inward faces and sky exposure.
+        if (c.air.containsAir(wy)) return Void;
         if (wy > c.top) return Outside;
-        return c.air.containsAir(wy) ? Void : Rock;
+        return Rock;
     };
     for (int z = -1; z <= 16; z++)
         for (int x = -1; x <= 16; x++)

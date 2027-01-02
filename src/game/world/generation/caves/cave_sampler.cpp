@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "generation/noise_3d.hpp"
+#include "world/generation/caves/cave_path.hpp"
 #include "world/generation/features/context.hpp"
 #include "world/generation/terrain_sampler.hpp"
 
@@ -150,158 +151,11 @@ double wallNoise(const CaveNoise& noise, double x, double y, double z) {
     return std::clamp(.72 * broad + .28 * detail, 0.0, 1.0);
 }
 
-struct PathVertex {
-    double x = 0;
-    double z = 0;
-    double floor = 0;
-    double halfWidth = 1;
-    int baseHeight = tuning::PassageHeight;
-};
-
-struct PathInput {
-    double startX = 0;
-    double startZ = 0;
-    int startFloor = 0;
-    double endX = 0;
-    double endZ = 0;
-    int endFloor = 0;
-    double baseHalfWidth = 1;
-    double widthVariation = .14;
-    int baseHeight = tuning::PassageHeight;
-    uint32_t seed = 0;
-    double maxOffset = 44.0;
-};
+using PathVertex = path::PathVertex;
+using PathInput = path::PathInput;
 
 std::vector<PathVertex> buildPath(const PathInput& input) {
-    const double dx = input.endX - input.startX;
-    const double dz = input.endZ - input.startZ;
-    double horizontal = std::hypot(dx, dz);
-    double axisX = 0, axisZ = 0;
-    if (horizontal > 1e-6) {
-        axisX = dx / horizontal;
-        axisZ = dz / horizontal;
-    } else {
-        const double angle = unitHash(input.seed, 0x501, 0x77) * TwoPi;
-        axisX = std::cos(angle);
-        axisZ = std::sin(angle);
-    }
-    const double perpX = -axisZ;
-    const double perpZ = axisX;
-    const double drop = std::abs(double(input.endFloor - input.startFloor));
-    const double required =
-        std::max(horizontal, drop / tuning::MaxFloorGrade + 3.0);
-    const bool coil = horizontal < drop / tuning::MaxFloorGrade;
-
-    const double coilRadius =
-        std::min(input.maxOffset, 28.0 + unitHash(input.seed, 0x502) * 16.0);
-    const double windingAmplitude =
-        std::min(7.5, std::max(1.5, horizontal * .08));
-    const int bends = 1 + int(input.seed % 2);
-    const double phase = unitHash(input.seed, 0x503) * TwoPi;
-
-    const auto evalCurve = [&](double t, int loops, double& outX,
-                               double& outZ) {
-        if (!coil) {
-            const double envelope = std::sin(Pi * t);
-            const double lateral =
-                windingAmplitude * std::sin(TwoPi * bends * t) * envelope;
-            outX = input.startX + dx * t + perpX * lateral;
-            outZ = input.startZ + dz * t + perpZ * lateral;
-            return;
-        }
-        const double envelope = std::sin(Pi * t);
-        const double angle = TwoPi * double(loops) * t;
-        const double offsetX =
-            coilRadius * envelope *
-            (perpX * std::cos(angle) + axisX * std::sin(angle));
-        const double offsetZ =
-            coilRadius * envelope *
-            (perpZ * std::cos(angle) + axisZ * std::sin(angle));
-        outX = input.startX + dx * t + offsetX;
-        outZ = input.startZ + dz * t + offsetZ;
-    };
-
-    int loops = 1;
-    if (coil) {
-        loops = std::max(
-            1, int(std::ceil(required / std::max(1.0, 3.2 * coilRadius))));
-    }
-    const int sampleCount = std::clamp(int(required * 5.0) + 256, 256, 3072);
-    std::vector<double> denseX(size_t(sampleCount) + 1);
-    std::vector<double> denseZ(size_t(sampleCount) + 1);
-    std::vector<double> cumulative(size_t(sampleCount) + 1, 0.0);
-    double length = 0;
-    for (int attempt = 0; attempt < 32; ++attempt) {
-        denseX[0] = input.startX;
-        denseZ[0] = input.startZ;
-        cumulative[0] = 0;
-        length = 0;
-        double previousX = input.startX;
-        double previousZ = input.startZ;
-        for (int i = 1; i <= sampleCount; ++i) {
-            const double t = double(i) / double(sampleCount);
-            evalCurve(t, loops, denseX[size_t(i)], denseZ[size_t(i)]);
-            const double step = std::hypot(denseX[size_t(i)] - previousX,
-                                           denseZ[size_t(i)] - previousZ);
-            length += step;
-            cumulative[size_t(i)] = length;
-            previousX = denseX[size_t(i)];
-            previousZ = denseZ[size_t(i)];
-        }
-        denseX[0] = input.startX;
-        denseZ[0] = input.startZ;
-        denseX[size_t(sampleCount)] = input.endX;
-        denseZ[size_t(sampleCount)] = input.endZ;
-        if (!coil || length >= required * 1.02) break;
-        ++loops;
-    }
-    if (!(length > 1e-6)) {
-        PathVertex vertex;
-        vertex.x = input.startX;
-        vertex.z = input.startZ;
-        vertex.floor = double(input.startFloor);
-        vertex.halfWidth = input.baseHalfWidth;
-        vertex.baseHeight = input.baseHeight;
-        return {vertex, vertex};
-    }
-
-    const int vertices = std::max(2, int(std::ceil(length / 1.0)) + 1);
-    std::vector<PathVertex> path;
-    path.reserve(size_t(vertices));
-    size_t cursor = 0;
-    for (int i = 0; i < vertices; ++i) {
-        const double distance = (i == vertices - 1)
-                                    ? length
-                                    : length * double(i) / double(vertices - 1);
-        while (cursor + 1 < size_t(sampleCount) &&
-               cumulative[cursor + 1] < distance)
-            ++cursor;
-        const double segStart = cumulative[cursor];
-        const double segEnd = cumulative[cursor + 1];
-        const double t =
-            segEnd > segStart
-                ? std::clamp((distance - segStart) / (segEnd - segStart), 0.0,
-                             1.0)
-                : 0.0;
-        PathVertex vertex;
-        vertex.x = lerp(denseX[cursor], denseX[cursor + 1], t);
-        vertex.z = lerp(denseZ[cursor], denseZ[cursor + 1], t);
-        vertex.floor = lerp(double(input.startFloor), double(input.endFloor),
-                            distance / length);
-        const double wobble =
-            std::sin(phase + distance * (.14 + .08 * input.widthVariation));
-        vertex.halfWidth =
-            input.baseHalfWidth * (1.0 + input.widthVariation * wobble);
-        vertex.baseHeight = input.baseHeight;
-        path.push_back(vertex);
-    }
-    path.front().x = input.startX;
-    path.front().z = input.startZ;
-    path.front().floor = double(input.startFloor);
-    path.back().x = input.endX;
-    path.back().z = input.endZ;
-    path.back().floor = double(input.endFloor);
-    return path;
+    return path::build(input);
 }
 
 enum class ShapeType { Chamber, Corridor };
@@ -1503,6 +1357,39 @@ int Fields::entranceFeature(const CaveNode& node) const {
     const auto info = state->sampler.impl_->entranceInfo(node);
     State::probe.reset();
     return info.valid ? info.feature : -1;
+}
+std::vector<CaveLodShape> Fields::farShapes(int64_t regionX,
+                                            int64_t regionZ) const {
+    const auto source = state->sampler.impl_->shapesFor(regionX, regionZ);
+    State::probe.reset();
+    std::vector<CaveLodShape> out;
+    if (!source) return out;
+    out.reserve(source->size());
+    for (const auto& shape : *source) {
+        CaveLodShape result;
+        result.anchorX = shape.anchorX;
+        result.anchorZ = shape.anchorZ;
+        result.minX = shape.minX;
+        result.maxX = shape.maxX;
+        result.minZ = shape.minZ;
+        result.maxZ = shape.maxZ;
+        result.minY = shape.minY;
+        result.maxY = shape.maxY;
+        if (shape.type == ShapeType::Chamber) {
+            result.type = CaveLodShape::Type::Chamber;
+            result.radiusX = shape.radiusX;
+            result.radiusZ = shape.radiusZ;
+            result.verticalRadius = shape.verticalRadius;
+            result.centerY = shape.centerY;
+        } else {
+            result.type = CaveLodShape::Type::Corridor;
+            result.path = shape.path;
+            result.wallNoiseAmplitude = shape.wallNoiseAmplitude;
+            result.opensRoof = shape.opensRoof;
+        }
+        out.push_back(std::move(result));
+    }
+    return out;
 }
 const CavePlanner& Fields::planner() const { return state->plan; }
 std::shared_ptr<const CaveChunkField> Fields::chunk(int x, int z) const {

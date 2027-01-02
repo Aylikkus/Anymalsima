@@ -502,7 +502,7 @@ vec4 surfaceDiffuseTexel(vec2 texel)
     return texture2DLod(u_diffuse_map, uv, 0.0);
 }
 
-float surfaceDiffuseSky(vec3 position, vec3 normal)
+float surfaceDiffuseSky(vec3 position, vec3 normal, float cavities)
 {
     if (u_sky_occlusion_origin.w < 0.5) return 0.0;
     vec3 p = position + normal;
@@ -519,8 +519,16 @@ float surfaceDiffuseSky(vec3 position, vec3 normal)
     vec4 d = surfaceDiffuseTexel(base + vec2(1.0, 1.0));
     vec4 t = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
     float height = p.y + u_world_eye.y;
+    // The coarse map knows the exterior height, not cave cavities. Below
+    // the local ground it must not return the surface's active sky; the
+    // detailed diffuse volume supplies any real light after streaming.
+    if (cavities > 0.5 && height < t.b - 2.0) return 0.0;
     float span = max(t.a - t.b, 1.0);
     return mix(t.r, t.g, clamp((height - t.b) / span, 0.0, 1.0));
+}
+float surfaceDiffuseSky(vec3 position, vec3 normal)
+{
+    return surfaceDiffuseSky(position, normal, 0.0);
 }
 #endif
 
@@ -731,6 +739,16 @@ vec3 surfaceFog(vec3 position, vec3 color, vec3 sun)
                     smoothstep(0.0, 0.6, ray.y));
     vec3 water = mix(haze, color * tint, transmission);
     return mix(air, water, wet);
+}
+
+// Underground cave faces have no view of the exterior sky horizon. Fade
+// distant rock toward near-black instead of borrowing the surface fog and
+// painting far cave walls sky grey.
+vec3 surfaceCaveFog(vec3 position, vec3 color)
+{
+    float distanceToEye = length(position);
+    float fog = smoothstep(u_world_eye.w * 0.45, u_world_eye.w, distanceToEye);
+    return mix(color, color * 0.08, fog);
 }
 #ifndef SURFACE_NO_MATERIAL_ARRAYS
 vec4 surfaceTexture(vec3 position, vec3 normal, float layer)

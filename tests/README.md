@@ -88,6 +88,9 @@ project tests.
   window bounds, walkable entrance descents to the lowest band, junction and
   dead-end checks, wet-bed/bank and blocked-site buffers, chunk/region/topology
   seams, and order/worker-independent chunk fields.
+- Distant cave LOD: convex planner-derived patch meshes keep inward winding,
+  bounds and materials on both topologies; patch selection covers the surface
+  far field past 6 km at High range.
 
 ## Lighting contract and fixtures
 

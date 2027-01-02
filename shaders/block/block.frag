@@ -229,7 +229,9 @@ void main()
     // Water receives the same sky as the air above it on both sides of
     // the LOD boundary. The refined field is zero inside solid caps.
     if (v_layer >= -4.5) {
-        float coarse = waterSky < 1.0 ? 0.0 : surfaceDiffuseSky(v_position, geometric);
+        // Do not borrow the surface's diffuse sky for an underground cave
+        // cell while its detailed diffuse volume is still uploading.
+        float coarse = waterSky < 1.0 ? 0.0 : surfaceDiffuseSky(v_position, geometric, 1.0);
         // The coarse ground sample can be inside the trunk. Estimate the
         // outward half of the sky at three points beyond the bark, within
         // the 48-tile reach of the detailed rays. Only diffuse fill can
@@ -318,5 +320,7 @@ void main()
         color = surfaceRain(color, v_position, geometric, normal,
                             skyExposure.x, sun, true);
     if (v_layer < -4.5) color = moltenLight(unlit, color);
-    gl_FragColor = vec4(surfaceFog(v_position, color, sun), opacity);
+    vec3 fogged = cave ? surfaceCaveFog(v_position, color)
+                       : surfaceFog(v_position, color, sun);
+    gl_FragColor = vec4(fogged, opacity);
 }

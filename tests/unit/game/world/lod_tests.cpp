@@ -13,6 +13,7 @@
 #include "world/climate/world_calendar.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/hydrology/surface_ice.hpp"
+#include "world/lod/cave_lod.hpp"
 #include "world/lod/cave_mesh.hpp"
 #include "world/lod/detail_coverage.hpp"
 #include "world/lod/lod_cover.hpp"
@@ -2105,20 +2106,37 @@ TEST(cavern_mesh_production_seams) {
                     for (auto c : slabs) {
                         ChunkMesh mesh;
                         caves::appendWalls(mesh, c, world, surface, nullptr, 4);
-                        for (size_t i = 0; i < mesh.vertices.size(); i += 4) {
-                            const auto& a = mesh.vertices[i];
-                            const auto& b = mesh.vertices[i + 2];
-                            const double x = c.x * 16 + (a.x + b.x) * .5,
-                                         y = c.y * 16 + (a.y + b.y) * .5,
-                                         z = c.z * 16 + (a.z + b.z) * .5;
-                            // Adjacent coarse rectangles overlap at their
-                            // T junctions, never through the face normal.
-                            CHECK((a.nx ? a.x == b.x
-                                        : std::abs(a.x - b.x) > 1.f));
-                            CHECK((a.ny ? a.y == b.y
-                                        : std::abs(a.y - b.y) > 1.f));
-                            CHECK((a.nz ? a.z == b.z
-                                        : std::abs(a.z - b.z) > 1.f));
+                        for (size_t i = 0; i + 2 < mesh.indices.size();
+                             i += 3) {
+                            const auto& a = mesh.vertices[mesh.indices[i]];
+                            const auto& b = mesh.vertices[mesh.indices[i + 1]];
+                            const auto& d = mesh.vertices[mesh.indices[i + 2]];
+                            // Sloped/clipped cave-floor profile polygons are
+                            // checked by the natural-ramp case. Seams here
+                            // cover the coarse greedy quads on integer cells.
+                            if (std::abs(std::abs(a.nx) + std::abs(a.ny) +
+                                         std::abs(a.nz) - 1.f) > 1e-3f)
+                                continue;
+                            // Coarse greedy quads carry the subpixel
+                            // tangent overlap; exact floor-profile polygons
+                            // do not.
+                            const auto padded = [](float v) {
+                                const float f = std::abs(v - std::round(v));
+                                return f > .0005f && f < .002f;
+                            };
+                            if (!padded(a.x) && !padded(a.y) && !padded(a.z) &&
+                                !padded(b.x) && !padded(b.y) && !padded(b.z) &&
+                                !padded(d.x) && !padded(d.y) && !padded(d.z))
+                                continue;
+                            const double x = c.x * 16 + (a.x + b.x + d.x) / 3,
+                                         y = c.y * 16 + (a.y + b.y + d.y) / 3,
+                                         z = c.z * 16 + (a.z + b.z + d.z) / 3;
+                            // Coarse rectangles overlap at their T junctions
+                            // along the face only; polygon cliff/ramp faces
+                            // keep their exact plane.
+                            if (a.nx) CHECK(close(a.x, b.x) && close(a.x, d.x));
+                            if (a.ny) CHECK(close(a.y, b.y) && close(a.y, d.y));
+                            if (a.nz) CHECK(close(a.z, b.z) && close(a.z, d.z));
                             auto isAir = [&](double t) {
                                 auto col = world.caverns->column(
                                     int(std::floor(x + t * a.nx)),
@@ -2136,5 +2154,104 @@ TEST(cavern_mesh_production_seams) {
                     break;
                 }
         CHECK(tested);
+    }
+}
+
+TEST(cavern_far_lod_patch_from_region_plan) {
+    test::Assets assets;
+    for (bool sphere : {false, true}) {
+        auto world = worldForLod(8, 8);
+        world.generatorVersion = WorldMeta::CavernVersion;
+        world.genSettings.seed = sphere ? 42 : 4242;
+        if (sphere) world.setShape(WorldShape::SphereOctahedral);
+        world.caverns = std::make_shared<caves::Fields>(world);
+        bool tested = false;
+        for (int rz = 0; rz < 8 && !tested; ++rz)
+            for (int rx = 0; rx < 8 && !tested; ++rx)
+                for (const auto& n :
+                     world.caverns->planner().regionPlan(rx, rz).nodes) {
+                    if (n.kind != caves::CaveNodeKind::Chamber ||
+                        n.centerY > 350)
+                        continue;
+                    TerrainLod::Patch patch{int(n.x) / 128 * 128,
+                                            int(n.z) / 128 * 128, 4};
+                    auto mesh =
+                        caves::buildFarPatch(world, &assets, nullptr, patch);
+                    if (mesh.vertices.empty()) continue;
+                    CHECK(!mesh.indices.empty());
+                    CHECK(mesh.indices.size() % 3 == 0);
+                    SurfaceSampler ground(world, assets);
+                    const int groundCeiling =
+                        ground.height(int(n.x), int(n.z)) + 8;
+                    double inward = 0, outward = 0;
+                    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+                        const auto& a = mesh.vertices[mesh.indices[i]];
+                        const auto& b = mesh.vertices[mesh.indices[i + 1]];
+                        const auto& c = mesh.vertices[mesh.indices[i + 2]];
+                        CHECK(a.layer >= 0.f && a.v == 2.f && a.u == -1.f);
+                        for (const auto& p : {a, b, c}) {
+                            CHECK(p.x >= -0.01f &&
+                                  p.x <= float(patch.size()) + 0.01f);
+                            CHECK(p.z >= -0.01f &&
+                                  p.z <= float(patch.size()) + 0.01f);
+                            CHECK(p.y >= -0.01f &&
+                                  p.y <= float(WORLD_HEIGHT_Y) + 0.01f);
+                            CHECK(p.y <= float(groundCeiling));
+                        }
+                        // Triangle winding agrees with the stored face
+                        // normal (front faces point into the cave).
+                        const double ux = b.x - a.x, uy = b.y - a.y,
+                                     uz = b.z - a.z;
+                        const double vx = c.x - a.x, vy = c.y - a.y,
+                                     vz = c.z - a.z;
+                        const double gx = uy * vz - uz * vy;
+                        const double gy = uz * vx - ux * vz;
+                        const double gz = ux * vy - uy * vx;
+                        CHECK(gx * a.nx + gy * a.ny + gz * a.nz > 0.f);
+                        const double x = double(patch.x) +
+                                         (a.x + b.x + c.x) / 3.0,
+                                     y = (a.y + b.y + c.y) / 3.0,
+                                     z = double(patch.z) +
+                                         (a.z + b.z + c.z) / 3.0;
+                        const double reach = std::hypot(x - n.x, z - n.z);
+                        if (reach > n.radius * 1.7 + 16.0 ||
+                            std::abs(y - n.centerY) >
+                                n.verticalRadius * 1.8 + 16.0)
+                            continue;
+                        const double dot = (x - n.x) * a.nx +
+                                           (y - n.centerY) * a.ny +
+                                           (z - n.z) * a.nz;
+                        (dot < 0 ? inward : outward) += 1;
+                    }
+                    // Simplified chambers enclose the node with inward rock
+                    // faces, not outward surface shells.
+                    CHECK(inward > outward * 1.5);
+                    auto again =
+                        caves::buildFarPatch(world, &assets, nullptr, patch);
+                    CHECK(again.vertices.size() == mesh.vertices.size());
+                    CHECK(again.indices.size() == mesh.indices.size());
+                    tested = true;
+                    break;
+                }
+        CHECK(tested);
+    }
+}
+
+TEST(cavern_far_lod_reaches_surface_range) {
+    test::Assets assets;
+    auto world = worldForLod(128, 128);
+    world.generatorVersion = WorldMeta::CavernVersion;
+    world.genSettings.seed = 4242;
+    world.caverns = std::make_shared<caves::Fields>(world);
+    ThreadPool pool(2);
+    for (const auto& quality : TerrainLod::Qualities) {
+        caves::FarLod lod(world, assets, pool, nullptr, 16u << 20,
+                          quality.viewDistance);
+        const Vec3d eye{8192.5, 300.5, 8192.5};
+        lod.update(eye, 720.f);
+        CHECK(lod.selectedCount() > 0);
+        // High matches the surface far field (~6+ km patch coverage).
+        if (quality.viewDistance >= 6144.f)
+            CHECK(lod.farthestSelected(eye) > 6000.f);
     }
 }

@@ -46,6 +46,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/surface_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lod/terrain_lod.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lod/cave_mesh.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/lod/cave_lod.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/voxels/tile_shape.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/voxels/tile_piece.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/weather/snow_settlement.cpp
@@ -1123,6 +1124,8 @@ foreach(case cavern_plan_density_field_and_seed_stream
              cavern_multi_exit_walk
              cavern_mesh_stacked_light_and_seal
              cavern_mesh_production_seams
+             cavern_far_lod_patch_from_region_plan
+             cavern_far_lod_reaches_surface_range
              cavern_world_enables_fields_for_current_generator
              cavern_region_candidates_depth_ranges_and_ids
              cavern_connections_have_one_owner_across_seams

@@ -7,7 +7,9 @@
 #include "core/profiling.hpp"
 #include "render/vertex.hpp"
 #include "world/climate/world_clock.hpp"
+#include "world/generation/caves/cave_sampler.hpp"
 #include "world/hydrology/precipitation.hpp"
+#include "world/world.hpp"
 
 namespace {
 
@@ -90,6 +92,20 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
         surfaceCacheAge = 0;
     }
     if (camera.underwater || !frame.drawPrecipitation) return;
+    // Precipitation belongs to the open sky. When the eye sits under a
+    // solid terrain roof (a cave or overhang), skip near particles and the
+    // camera-centred distant curtain: their slices would otherwise fall
+    // across the interior of a chamber instead of behind its roof.
+    {
+        int tx = int(std::floor(eye.x)), tz = int(std::floor(eye.z));
+        terrain.canonicalizeQuery(tx, tz);
+        const int roof = terrain.top(tx, tz);
+        bool roofed = roof > int(std::floor(eye.y)) + 1;
+        if (roofed && world.caverns &&
+            world.caverns->column(tx, tz).containsAir(roof))
+            roofed = false;
+        if (roofed) return;
+    }
 
     const float yaw = camera.yaw, pitch = camera.pitch;
     const float cosYaw = std::cos(yaw), sinYaw = std::sin(yaw);
