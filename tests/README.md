@@ -727,3 +727,11 @@ The default suite includes surface/material agreement, deterministic geology,
 stepped terrain, mixed-resolution seams, stepped-to-smooth joins, water,
 finite-world bounds, coverage transactions and stale completions. See
 [LOD.md](LOD.md) for architecture, tuning, benchmarks and optional Vulkan captures.
+
+### Lantern fern lighting
+
+Run `SMOKE_CAVERN_FLORA=1 SMOKE_SETTLE_LIGHTING=1 build/tests/lod_render_smoke /tmp/ferns 8000 cavern`
+from the project root on a Vulkan display. The camera selects a tall hall
+with underground soil and captures the same view with night vision off and
+on. Substitute `cavern_sphere` for the other topology. Check the light pools
+on the floor, especially where detailed plants give way to coarse cave walls.

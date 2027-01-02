@@ -209,11 +209,36 @@ struct CavernScene {
     void build(const std::string& output, SurfaceSampler& surface, TilePos lip,
                const World& world, int radius) {
         gallery = radius * 16 + 32;
-        findSea(world, surface);
-        if (!std::getenv("SMOKE_CAVERN_OCEAN")) findDescent(world, surface);
+
         log.open(output + ".csv");
         log << "phase,frame,scene,seed,shape,terrain,lights,time,x,y,z,yaw,"
                "pitch,detail,underwater,vision,gaps\n";
+        if (std::getenv("SMOKE_CAVERN_FLORA")) {
+            ready = true;
+            for (int rz = 53; rz < 72; ++rz)
+                for (int rx = 48; rx <= 50; ++rx)
+                    for (auto n :
+                         world.caverns->planner().regionPlan(rx, rz).nodes) {
+                        if (n.kind != caves::CaveNodeKind::Chamber ||
+                            n.radius < 44)
+                            continue;
+                        auto air = world.caverns->column(int(n.x), int(n.z));
+                        for (auto a : air) {
+                            if (a.height() < 16 || !air.soilAt(a.minY - 1))
+                                continue;
+                            for (bool vision : {false, true})
+                                route.push_back({"ferns",
+                                                 {n.x, a.minY + 2.5, n.z},
+                                                 .65f,
+                                                 -.14f,
+                                                 vision});
+                            return;
+                        }
+                    }
+            throw std::runtime_error("No tall hall with cave soil");
+        }
+        findSea(world, surface);
+        if (!std::getenv("SMOKE_CAVERN_OCEAN")) findDescent(world, surface);
         top = surface.height(Center, Center);
         const bool full = std::getenv("SMOKE_FULL_SWEEP");
         route.push_back({"bottom", {Center + .5, 0, Center + .5}, 0, .95f});

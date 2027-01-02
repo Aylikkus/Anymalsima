@@ -14,6 +14,7 @@
 #include "world/flora/grass.hpp"
 #include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/diffuse_skylight.hpp"
+#include "world/lod/cave_mesh.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/region_file.hpp"
 #include "world/save/world_meta.hpp"
@@ -459,7 +460,7 @@ TEST(flora_light_on_surface) {
     CHECK(level() == 0);
 }
 
-TEST(flora_cavern_soil) {
+TEST(flora_cavern_light_lod) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     const auto& species = assets.getStorage<Flora>();
@@ -493,6 +494,14 @@ TEST(flora_cavern_soil) {
                     CHECK(p.species == id);
                     CHECK(chunk.tiles[p.tileZ()][p.y][p.tileX()].block_id ==
                           assets.getStorage<Block>().get("blocks.loam").id);
+                }
+                for (int spacing : {2, 4}) {
+                    ChunkMesh mesh;
+                    caves::appendWalls(mesh, c, world, ground, nullptr, spacing,
+                                       {}, species.items);
+                    CHECK(std::ranges::any_of(mesh.vertices, [](const auto& v) {
+                        return (v.tint & 0xff00) != 0;
+                    }));
                 }
                 return;
             }

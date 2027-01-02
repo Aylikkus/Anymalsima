@@ -3,6 +3,7 @@
 #include "world/generation/surface_sampler.hpp"
 #include "world/lighting/light_sources.hpp"
 
+struct Flora;
 namespace caves {
 // Slabs that can own a wall, including the rock across a chunk border.
 std::vector<TilePos> visibleCells(const Fields& fields, int cx, int cz,
@@ -16,5 +17,6 @@ std::unordered_set<ChunkCoord> visibleWalls(
 // own render paths. Vertices are local to the slab owning the solid cell.
 void appendWalls(ChunkMesh& mesh, ChunkCoord coord, const World& world,
                  SurfaceSampler& ground, const EditMap* edits, int spacing,
-                 std::span<const LightSource> lights = {});
+                 std::span<const LightSource> lights = {},
+                 std::span<const Flora> plants = {});
 }  // namespace caves

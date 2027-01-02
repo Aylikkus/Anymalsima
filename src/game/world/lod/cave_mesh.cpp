@@ -1,5 +1,8 @@
 #include "world/lod/cave_mesh.hpp"
 
+#include "world/flora/cave_flora.hpp"
+#include "world/flora/flora_generator.hpp"
+#include "world/generation/ground_cover_generator.hpp"
 #include "world/lighting/block_light_propagator.hpp"
 #include "world/save/chunk_codec.hpp"
 
@@ -89,7 +92,8 @@ std::unordered_set<ChunkCoord> visibleWalls(
 }
 void appendWalls(ChunkMesh& mesh, ChunkCoord coord, const World& world,
                  SurfaceSampler& ground, const EditMap* edits, int spacing,
-                 std::span<const LightSource> lights) {
+                 std::span<const LightSource> lights,
+                 std::span<const Flora> plants) {
     if (!world.caverns) return;
     const int bx = coord.x * 16, by = coord.y * 16, bz = coord.z * 16;
     const auto topology = world.topology();
@@ -207,11 +211,54 @@ void appendWalls(ChunkMesh& mesh, ChunkCoord coord, const World& world,
             }
         }
     }
+    // Reconstruct only nearby sites, including unseen slabs. Keep these
+    // local lights out of the persistent world-wide block source index.
+    std::vector<Flood::Emitter> flora;
+    for (const auto& f : plants) {
+        if (!f.placement.underground || !f.lightning || !f.lightning->emits())
+            continue;
+        const auto seed = GroundCoverGenerator::nameHash(f.name) ^
+                          uint32_t(world.genSettings.feature_seed);
+        const int reach = int(std::ceil(f.lightning->radius)) + 1;
+        const int height = int(std::ceil(floraHeightEstimate(f)));
+        for (int z = -reach; z < 16 + reach; ++z)
+            for (int x = -reach; x < 16 + reach; ++x) {
+                const auto& col = columnAt(x, z);
+                if (!col.air.soil) continue;
+                for (auto range : col.air) {
+                    int y = range.minY - by;
+                    if (y < -reach || y >= 16 + reach ||
+                        range.height() < height ||
+                        !col.air.soilAt(range.minY - 1))
+                        continue;
+                    auto h = cave_flora::plantHash(col.x, range.minY - 1, col.z,
+                                                   seed);
+                    if (!cave_flora::occupied(
+                            h, f.placement.density_per_100m2.max) ||
+                        cellAt(x, y, z) != Void || cellAt(x, y - 1, z) == Void)
+                        continue;
+                    flora.push_back({x,
+                                     y,
+                                     z,
+                                     *f.lightning,
+                                     {},
+                                     Flood::encodeChroma(f.lightning->color)});
+                }
+            }
+    }
     auto lighting = [&](int x, int y, int z) {
         TilePos origin{x & ~15, y & ~15, z & ~15};
         auto [it, inserted] = lit.try_emplace(origin);
         if (inserted) {
             std::vector<Flood::Emitter> sources;
+            for (auto e : flora) {
+                e.x -= origin.x;
+                e.y -= origin.y;
+                e.z -= origin.z;
+                if (e.x >= -15 && e.x < 31 && e.z >= -15 && e.z < 31 &&
+                    e.y >= -15 && e.y < 31)
+                    sources.push_back(e);
+            }
             for (const auto& s : lights) {
                 if (s.sealed() || !s.emission.emits()) continue;
                 TilePos p{int(std::floor(s.position[0])),

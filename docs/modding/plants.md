@@ -631,3 +631,7 @@ species. Rock, shallow passages and exposed mouths are excluded. The soil
 patches determine clustering. Surface climate, spacing and ground cover
 filters do not run on this path. See `flora.lantern_fern` in
 `assets/data/flora/flora.json` for a complete example.
+
+Distant cave walls receive light from the generated sites even before a
+chunk loads. This is an approximation. It checks terrain edits for missing
+support and blocked air, but does not replay the saved plant lifecycle.

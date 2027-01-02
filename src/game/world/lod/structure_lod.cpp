@@ -7,6 +7,7 @@
 #include <unordered_set>
 
 #include "core/profiling.hpp"
+#include "items/flora.hpp"
 #include "world/lod/cave_mesh.hpp"
 #include "world/save/chunk_codec.hpp"
 
@@ -894,7 +895,11 @@ std::future<ChunkMesh> StructureLod::buildMesh(
                 caves::appendWalls(
                     mesh, coord, *source, ground, edits.get(), spacing,
                     lights ? std::span<const LightSource>(*lights)
-                           : std::span<const LightSource>{});
+                           : std::span<const LightSource>{},
+                    definitions->hasStorage<Flora>()
+                        ? std::span<const Flora>(
+                              definitions->getStorage<Flora>().items)
+                        : std::span<const Flora>{});
             return mesh;
         },
         BS::pr::low);
