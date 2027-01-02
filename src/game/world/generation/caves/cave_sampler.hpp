@@ -33,6 +33,14 @@ inline constexpr int MaxCaveColumnIntervals = 16;
 struct CaveColumnAir {
     std::array<CaveAirInterval, MaxCaveColumnIntervals> intervals{};
     int count = 0;
+    // One bit per disjoint interval, indexed from the bottom.
+    uint16_t soil = 0;
+
+    bool soilAt(int y) const {
+        for (int i = 0; i < count; ++i)
+            if (intervals[i].minY == y + 1) return soil & (1u << i);
+        return false;
+    }
 
     bool empty() const { return count == 0; }
     bool containsAir(int y) const;

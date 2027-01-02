@@ -25,6 +25,14 @@ can interrupt a route, so some entrances lead to isolated systems.
 Run `game.world.cavern_multi_exit_walk` to check travel between distinct
 mouths over supported terrain on a flat dry Torus with seed 4242.
 
+### Underground soil
+
+A three-dimensional noise field places a single layer of loam under sheltered
+air intervals at least five tiles tall. Each interval has its own soil flag.
+The anchor belongs to the slab below the opening when a floor crosses a slab
+boundary. Unloaded terrain queries and chunk generation read the same flags.
+The bottom 16 tiles stay intact.
+
 ## 1. Record the rendering baseline
 
 Before changing terrain, add a reproducible camera route to the opt-in

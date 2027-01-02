@@ -243,6 +243,7 @@ TEST(cavern_sampler_disjoint_intervals_stacked_rooms_and_roof) {
         const std::set<uint64_t> chunks = chunksAroundNodes(planner, 1);
         CHECK(!chunks.empty());
         ScanSummary summary;
+        int loam = 0, bare = 0;
         const auto entrances = entranceNodes(planner);
         int processedChunks = 0;
         for (uint64_t key : chunks) {
@@ -265,6 +266,13 @@ TEST(cavern_sampler_disjoint_intervals_stacked_rooms_and_roof) {
                     for (int i = 0; i < column.count; ++i) {
                         const auto& interval = column.intervals[size_t(i)];
                         CHECK(interval.valid());
+                        if (column.soilAt(interval.minY - 1)) {
+                            CHECK(interval.minY > caves::MinCarveY);
+                            CHECK(interval.maxY <= 420 - caves::RoofKeep);
+                            CHECK(interval.height() >= 5);
+                            ++loam;
+                        } else if (interval.height() >= 5)
+                            ++bare;
                         CHECK(interval.minY >= caves::MinCarveY);
                         CHECK(interval.maxY <= 420);
                         summary.minAirY =
@@ -294,6 +302,7 @@ TEST(cavern_sampler_disjoint_intervals_stacked_rooms_and_roof) {
                     }
                 }
         }
+        CHECK(loam > 0 && bare > 0);
         CHECK(summary.airColumns > 0);
         CHECK(summary.multiColumns > 0);
         CHECK(summary.maxIntervals > 1);

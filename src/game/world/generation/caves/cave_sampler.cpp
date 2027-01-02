@@ -1300,6 +1300,12 @@ struct CaveSampler::Impl {
                 for (size_t i = 0; i < merged.size(); ++i) {
                     column.intervals[i] = {merged[i].first, merged[i].second};
                     if (!column.intervals[i].valid()) continue;
+                    const auto& room = column.intervals[i];
+                    if (room.height() >= 5 && room.minY > MinCarveY &&
+                        room.maxY <= roofCap &&
+                        noise.value(x + .5, room.minY, z + .5, 14.) > .54) {
+                        column.soil |= 1u << i;
+                    }
                     field.empty_ = false;
                     field.minY_ =
                         std::min(field.minY_, column.intervals[i].minY);

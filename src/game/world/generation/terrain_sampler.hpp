@@ -150,6 +150,7 @@ struct TerrainRegion {
     uint8_t volcanic_vent_block_id = 0;
     uint8_t salt_crust_block_id = 0;
     uint8_t permafrost_block_id = 0;
+    uint8_t caveSoil = 0;
     uint8_t ash_block_id = 0;
 };
 
@@ -519,6 +520,7 @@ struct ColumnGenerationInput {
     GlacierSurface glacier = GlacierSurface::None;
 
     std::shared_ptr<const caves::CaveColumnAir> air;
+    uint8_t caveSoil = 0;
     bool carved(int y) const { return air && air->containsAir(y); }
 
     // Water occupies the space above the floor, not above a projecting roof.

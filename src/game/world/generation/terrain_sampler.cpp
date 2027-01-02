@@ -136,6 +136,7 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
         // optional block lookup.
         return namedBlock(assets, legacyName);
     };
+    target.caveSoil = namedBlock(assets, "blocks.loam");
     target.ice_block_id =
         roleBlock(features::MaterialRole::Glacier, "blocks.ice");
     target.basalt_block_id =
@@ -2304,6 +2305,7 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 const auto& air = caves->column(originX + x, originZ + z);
                 if (!air.empty()) {
                     column.air = {caves, &air};
+                    column.caveSoil = data.regions[12].caveSoil;
                     if (air.containsAir(terrain.surface_y)) {
                         column.surface_y =
                             air.intervals[air.count - 1].minY - 1;

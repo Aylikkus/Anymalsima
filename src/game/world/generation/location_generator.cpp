@@ -36,6 +36,8 @@ uint8_t LocationGenerator::columnBlock(const Region& region,
                                        const ColumnGenerationInput& column,
                                        int y) {
     if (column.carved(y)) return 0;
+    if (column.caveSoil && column.air && column.air->soilAt(y))
+        return column.caveSoil;
     const auto& rocks = column.rock.layers ? *column.rock.layers : layers;
     const int ceiling =
         column.rock.layers ? column.rock.ceiling : region.land_height_m;
@@ -204,12 +206,19 @@ void LocationGenerator::generateChunk(
                 column ? column->ventBlockId : uint8_t(0),
                 column ? column->ventY : -1);
             if (column && column->air)
-                for (const auto range : *column->air)
+                for (const auto range : *column->air) {
+                    const int anchor = range.minY - 1 - chunkBaseY;
+                    if (column->caveSoil && anchor >= 0 &&
+                        anchor < Chunk::SIZE_Y &&
+                        column->air->soilAt(range.minY - 1))
+                        chunk.tiles[localZ][anchor][localX].block_id =
+                            column->caveSoil;
                     for (int y = std::max(chunkBaseY, range.minY);
                          y <=
                          std::min(chunkBaseY + Chunk::SIZE_Y - 1, range.maxY);
                          ++y)
                         chunk.tiles[localZ][y - chunkBaseY][localX] = {};
+                }
         }
 }
 
