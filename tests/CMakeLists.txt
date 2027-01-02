@@ -1118,6 +1118,7 @@ endforeach()
 
 # Cavern planning (docs/handoff/caverns.md step 3).
 foreach(case cavern_plan_density_field_and_seed_stream
+             cavern_atlas_openings
              cavern_multi_exit_walk
              cavern_mesh_stacked_light_and_seal
              cavern_mesh_production_seams

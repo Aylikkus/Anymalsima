@@ -135,6 +135,7 @@ struct WorldMaterials {
 
 struct LandformProgram;
 struct Catalog {
+    std::vector<std::pair<Id, CaveEntrance>> entrances;
     std::shared_ptr<const LandformProgram> landforms;
     std::array<std::optional<Id>, size_t(TerrainOp::None)> owners{};
     std::vector<Id> displayOrder;

@@ -7,9 +7,11 @@
 #include <unordered_set>
 
 #include "core/measurement.hpp"
+#include "world/generation/caves/cave_sampler.hpp"
 #include "world/generation/features/catalog.hpp"
 #include "world/generation/features/context.hpp"
 #include "world/generation/landforms.hpp"
+#include "world/save/world_meta.hpp"
 #include "world/topology/surface_topology.hpp"
 #include "world/world.hpp"
 
@@ -495,6 +497,33 @@ std::vector<FeatureSymbol> collectFeatureSymbols(
         return result;
     const auto* context = world.featureContext.get();
     if (!context) return result;
+    // Creation previews precede World::ensureCaverns. Borrow the stationary
+    // world only for this pass, never retain it in the presentation cache.
+    if (world.generatorVersion >= WorldMeta::CavernVersion &&
+        !context->catalog->entrances.empty()) {
+        caves::Fields fields(world);
+        std::unordered_set<uint64_t> seen;
+        for (int z = 0; z < world.height; ++z) {
+            if (cancelled && cancelled()) return result;
+            for (int x = 0; x < world.width; ++x) {
+                if (world.regions[size_t(z) * world.width + x].land_height_m <=
+                    SEA_LEVEL_Y)
+                    continue;
+                for (const auto& n : fields.planner().regionPlan(x, z).nodes) {
+                    if (n.kind != caves::CaveNodeKind::Entrance) continue;
+                    const int id = fields.entranceFeature(n);
+                    if (id < 0) continue;
+                    auto feature =
+                        presentation->findFeature(context->catalog->keys[id]);
+                    if (!feature || !presentation->atlases[*feature]) continue;
+                    appendSymbol(
+                        result, seen, *presentation, *feature,
+                        *presentation->atlases[*feature],
+                        {true, n.id, n.x, n.z, 16., 0., double(n.surfaceY)});
+                }
+            }
+        }
+    }
     const uint32_t seed = uint32_t(world.genSettings.feature_seed);
     const bool sphere = world.isSphere();
     const SurfaceTopology topology =

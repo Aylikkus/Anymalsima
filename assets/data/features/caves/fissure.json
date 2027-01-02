@@ -1,0 +1,24 @@
+{
+    "schema_version": 1,
+    "id": "base:cave_fissure",
+    "cave_entrance": {
+        "shape": "fissure",
+        "weight": 2,
+        "half_width": 1.4,
+        "height": 5,
+        "length": 23
+    },
+    "atlas": {
+        "priority": 30,
+        "top_down": {
+            "style": "cave",
+            "min_px": 12,
+            "max_px": 26
+        },
+        "side": {
+            "style": "cave",
+            "min_px": 12,
+            "max_px": 26
+        }
+    }
+}

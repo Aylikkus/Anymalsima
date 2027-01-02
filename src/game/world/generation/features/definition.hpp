@@ -232,7 +232,7 @@ inline constexpr int MaxAtlasTextureSide = 512;
 
 enum class AtlasAnchor : uint8_t { Owner, Region };
 enum class AtlasViewSource : uint8_t { Texture, Procedural };
-enum class ProceduralStyle : uint8_t { None, Caldera, MountainProfile };
+enum class ProceduralStyle : uint8_t { None, Caldera, MountainProfile, Cave };
 
 struct AtlasViewDefinition {
     AtlasViewSource source = AtlasViewSource::Texture;
@@ -260,7 +260,17 @@ struct WorldMaterialSlotDefinition {
 enum class DefinitionKind : uint8_t { Feature, WorldMaterials };
 
 struct Landform;
+enum class MouthShape : uint8_t { Steps, Hillside, Fissure };
+struct CaveEntrance {
+    MouthShape shape;
+    int weight;
+    double halfWidth;
+    int height;
+    int length;
+};
+
 struct Definition {
+    std::optional<CaveEntrance> entrance;
     TerrainOp terrainRole = TerrainOp::None;
     std::string label;
     int displayOrder = 32767;

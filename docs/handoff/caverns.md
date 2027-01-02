@@ -126,7 +126,7 @@ wraps and face edges. Each canonical region lazily derives up to four chamber
 candidates, two junctions and one dry entrance with packed stable IDs,
 Y bounds clamped to `MinCarveY` (16) through the roof/surface, and no stored
 state. Cross-region connections scan the nearby 5x5 owners, pick the nearest
-partner each way, are owned by the lexicographically smaller canonical region
+compatible pair, are owned by the lexicographically smaller canonical region
 and use the topology's nearest point image for their wrapped distance and
 direction. Chunk queries enumerate nearby owners even when the requested region
 has no local candidates, intersect candidate/connection bounds through nearest
@@ -139,17 +139,20 @@ filters without changing its planning rules.
 dedicated seed streams, candidate depth/roof invariants and unique IDs,
 one-owner connections across both seams, chunks in empty regions receiving
 crossing owners, slab skipping, reversed traversal and 1/2/4/8 worker queries.
-The 96x96 macro-height seed sweep records: Torus seed 42 has 37.7% cave-bearing
-regions, 0.088 entrances per land region, depth P10/P50/P90 = 50/183/338,
-cluster `(8,2)` with 7 nodes and empty `(8,0)`; Torus seed 20261212 has 36.1%,
-0.092, 43/162/332, cluster `(39,0)` and empty `(0,0)`; Sphere seed 42 has
-17.8%, 0.050, 54/196/347, cluster `(89,9)` and empty `(0,0)`; Sphere seed
-20261212 has 19.0%, 0.048, 46/172/332, cluster `(91,5)` and empty `(2,0)`.
-Those ratios are tuning baselines; no save sections or generator-version bump
-are needed until carving exists.
+The generator 97 sweep over 96×96 regions gives these planning statistics.
+Entrance counts precede the exact terrain check.
 
-An eligible dry region uses one entrance roll. The threshold is 10% on
-ordinary ground and 28% on hills, mountains, peaks and steep regional slopes.
+| Shape | Seed | Cave regions | Entrances per land region | Y at P10 / P50 / P90 |
+| --- | --- | --- | --- | --- |
+| Torus | 42 | 44.4% | 0.162 | 95 / 296 / 319 |
+| Torus | 20261212 | 43.2% | 0.169 | 62 / 289 / 317 |
+| Sphere | 42 | 27.4% | 0.088 | 112 / 302 / 322 |
+| Sphere | 20261212 | 30.1% | 0.093 | 82 / 297 / 320 |
+
+An eligible dry region uses one entrance roll. The threshold is 23% on
+ordinary ground and 48% on hills, mountains, peaks and steep regional slopes.
+The [entrance profiles](../modding/features.md#cave-entrances) choose the
+shape and supply the creation atlas marker after the site passes inspection.
 Retries only look for a safe position. Density, water, protected sites and
 clearance still limit the number of mouths that actually open.
 
@@ -210,7 +213,7 @@ support / one-tile-step traversal, reached junctions and chambers, degree-one
 dead ends, wet-bed/bank protection and protected-site buffers, chunk/region/
 torus-wrap seams, signed aliases, repeated and 1/4-worker reversed queries.
 Chunk generation consumes the same intervals through
-`TerrainSampler::columns` and `LocationGenerator`; generator version 96 is the
+`TerrainSampler::columns` and `LocationGenerator`; generator version 97 is the
 first cavern baseline.
 
 ## 5. Make gameplay and saves agree on the rock
@@ -237,7 +240,7 @@ snow and surface shape where a mouth breaks the roof, and `LocationGenerator`
 opens carved cells as clean air without cover, liquid or residual shapes while
 keeping regional rock on exposed walls. `ChunkManager::generatedSurfaceY` and
 `TerrainEditTracker` read the same intervals for unloaded queries and deep
-slabs, including added structures and suppressed rock. Generator version 96
+slabs, including added structures and suppressed rock. Generator version 97
 (`CavernVersion`) is the new baseline. `cavern_stream_edit_reload` in
 `tests/integration/region_persistence_tests.cpp` checks the streamed baseline,
 rays and movement, mines a floor, seals a cell, places a lamp, unloads saves and
@@ -399,7 +402,7 @@ Enable caverns by default only after the walkable descent, lit distant room,
 night vision toggle, deep-water dive and rendering sweep pass together.
 
 Production create and load paths call `World::ensureCaverns()`, attaching
-`caves::Fields` for generator 96 and later; `prepareWorldEntry` uses a carved
+`caves::Fields` for generator 97 and later; `prepareWorldEntry` uses a carved
 mouth floor when it samples the start surface. The old `ANYM_CAVERNS`
 development switch is gone and `DEV_BUILD` only hides the developer panel.
 Deterministic sampler, mesh, lighting and save tests live in

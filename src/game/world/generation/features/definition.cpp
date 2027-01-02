@@ -1148,7 +1148,9 @@ AtlasViewDefinition atlasView(Field item, bool topDown) {
         view.source = AtlasViewSource::Procedural;
         auto styleField = item.get("style");
         auto name = styleField.text();
-        if (name == "caldera") {
+        if (name == "cave")
+            view.style = ProceduralStyle::Cave;
+        else if (name == "caldera") {
             if (!topDown) fail(styleField.path, "caldera is top_down only");
             view.style = ProceduralStyle::Caldera;
         } else if (name == "mountain_profile") {
@@ -1267,7 +1269,27 @@ Definition parse(std::string file, std::string_view source) {
         doc.object({"schema_version", "id", "kind", "tags", "materials",
                     "terrain_role", "label", "display_order", "placement",
                     "soil_effects", "effects", "noise_fields", "landform",
-                    "atlas"});
+                    "atlas", "cave_entrance"});
+        if (root.contains("cave_entrance")) {
+            doc.object({"schema_version", "id", "kind", "label", "atlas",
+                        "cave_entrance"});
+            const auto e = doc.get("cave_entrance");
+            e.object({"shape", "weight", "half_width", "height", "length"});
+            auto name = e.get("shape").text();
+            MouthShape shape;
+            if (name == "steps")
+                shape = MouthShape::Steps;
+            else if (name == "hillside")
+                shape = MouthShape::Hillside;
+            else if (name == "fissure")
+                shape = MouthShape::Fissure;
+            else
+                fail(e.path + ".shape", "unknown cave entrance");
+            d.entrance = CaveEntrance{shape, e.get("weight").integer(1, 1000),
+                                      e.get("half_width").number(1.25, 5),
+                                      e.get("height").integer(4, 12),
+                                      e.get("length").integer(6, 28)};
+        }
         if (root.contains("landform"))
             d.landform = landform(doc.get("landform"));
         d.key = doc.get("id").key();
@@ -1313,7 +1335,8 @@ Definition parse(std::string file, std::string_view source) {
         if (root.contains("effects"))
             d.effects = effects(doc.get("effects"), d.key);
         if (!root.contains("placement") && d.materialSlots.empty() &&
-            d.soilEffects.empty() && d.effects.empty() && !d.landform)
+            d.soilEffects.empty() && d.effects.empty() && !d.landform &&
+            !d.entrance)
             fail("$.placement", "required");
         if (root.contains("noise_fields")) {
             auto fields = doc.get("noise_fields");

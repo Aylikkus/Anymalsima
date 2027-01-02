@@ -689,7 +689,32 @@ AtlasView compileAtlasView(const Definition& d, const AtlasViewDefinition& view,
     result.pivotY = view.pivotY;
     result.minPx = view.minPx;
     result.maxPx = view.maxPx;
-    if (view.source == AtlasViewSource::Texture) {
+    if (view.style == ProceduralStyle::Cave) {
+        // A pale rim keeps the dark arch legible over forest and rock.
+        static const auto icon = [] {
+            auto image = std::make_shared<AtlasImage>();
+            image->width = 16;
+            image->height = 12;
+            for (std::string_view row :
+                 {"      ....      ", "    ..####..    ", "   .#++++++#.   ",
+                  "  .#++==+++##.  ", "  .#+=####+=#.  ", " .#+=######+=#. ",
+                  " .#+=######==#. ", ".#+=########==#.", ".#++##*#####==#.",
+                  ".#==#***####==#.", " .############. ", "  ............  "})
+                for (char c : row) {
+                    const uint32_t rgba = c == '.'   ? 0xffedbcff
+                                          : c == '#' ? 0x172032ff
+                                          : c == '+' ? 0xbcaa87ff
+                                          : c == '=' ? 0x74685eff
+                                          : c == '*' ? 0x6befe3ff
+                                                     : 0;
+                    for (int n : {24, 16, 8, 0})
+                        image->rgba.push_back(uint8_t(rgba >> n));
+                }
+            return image;
+        }();
+        result.source = AtlasViewSource::Texture;
+        result.image = icon;
+    } else if (view.source == AtlasViewSource::Texture) {
         if (!assets)
             error(d, path + ".texture",
                   view.texture + ": missing texture registry");
@@ -788,6 +813,9 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         result->labels.push_back(d.label);
         result->references.emplace_back(d.key);
         result->references.back().resolved = true;
+        if (d.entrance)
+            result->entrances.emplace_back(Id(result->keys.size()),
+                                           *d.entrance);
         result->keys.push_back(d.key);
     }
     auto program = std::make_shared<LandformProgram>();

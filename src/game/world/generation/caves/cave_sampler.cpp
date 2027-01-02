@@ -10,13 +10,13 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
-#include <set>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "generation/noise_3d.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/terrain_sampler.hpp"
 
 namespace caves {
@@ -361,6 +361,9 @@ struct DeepAnchor {
 };
 
 struct EntranceInfo {
+    int feature = -1;
+    features::CaveEntrance profile{features::MouthShape::Steps, 1, 1.75, 4, 10};
+    double dx = 0, dz = 0;
     double mouthX = 0;
     double mouthZ = 0;
     int mouthSurfaceY = 0;
@@ -463,6 +466,7 @@ struct CaveSampler::Impl {
 
     const CavePlanner* planner = nullptr;
     CaveTerrain exact;
+    const features::Catalog* catalog = nullptr;
     CaveNoise noise;
     uint32_t shapeSeed = 0;
 
@@ -529,6 +533,48 @@ struct CaveSampler::Impl {
             dirX = std::cos(angle);
             dirZ = std::sin(angle);
         }
+        if (catalog) {
+            // Reject protected banks before advertising the site on the map.
+            for (int dz = -tuning::WetBankBuffer; dz <= tuning::WetBankBuffer;
+                 ++dz)
+                for (int dx = -tuning::WetBankBuffer;
+                     dx <= tuning::WetBankBuffer; ++dx) {
+                    auto c = terrainAtCanonical(mouthX + dx, mouthZ + dz);
+                    if (c.waterTopY >= 0 || blockedColumn(c)) return info;
+                }
+            int rise = 0, hx = 0, hz = 0;
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (!dx && !dz) continue;
+                    auto c =
+                        terrainAtCanonical(mouthX + dx * 9, mouthZ + dz * 9);
+                    if (!blockedColumn(c) && c.waterTopY < 0 &&
+                        c.surfaceY - surfaceY > rise) {
+                        rise = c.surfaceY - surfaceY;
+                        hx = dx;
+                        hz = dz;
+                    }
+                }
+            int total = 0;
+            for (const auto& [id, profile] : catalog->entrances) {
+                if (profile.shape == features::MouthShape::Hillside && rise < 3)
+                    continue;
+                total += profile.weight;
+                if (unitHash(node.seed, catalog->references[id].key, 0x606) *
+                        total <
+                    profile.weight) {
+                    info.feature = id;
+                    info.profile = profile;
+                }
+            }
+            if (info.feature < 0) return info;
+            if (info.profile.shape == features::MouthShape::Hillside) {
+                dirX = hx / std::hypot(hx, hz);
+                dirZ = hz / std::hypot(hx, hz);
+            }
+        }
+        info.dx = dirX;
+        info.dz = dirZ;
         double distance =
             lerp(tuning::EntranceInwardMin, tuning::EntranceInwardMax,
                  unitHash(node.seed, 0x602));
@@ -562,11 +608,6 @@ struct CaveSampler::Impl {
     }
 
     DeepAnchor nodeAnchor(const CaveNode& node) const {
-        if (node.kind == CaveNodeKind::Entrance) {
-            const EntranceInfo info = entranceInfo(node);
-            if (!info.valid) return {};
-            return {info.deepX, info.deepZ, info.deepY, true};
-        }
         return {node.x, node.z, node.minY, true};
     }
 
@@ -669,13 +710,33 @@ struct CaveSampler::Impl {
     }
 
     void addEntranceShape(std::vector<ShapePrimitive>& out,
-                          const CaveNode& node) const {
-        const EntranceInfo info = entranceInfo(node);
-        if (!info.valid) return;
+                          const CaveNode& node,
+                          const EntranceInfo& info) const {
         PathInput input;
-        input.startX = info.mouthX;
-        input.startZ = info.mouthZ;
-        input.startFloor = info.mouthSurfaceY;
+        // Lead in on a straight grade before winding towards the deep
+        // anchor. A fissure exposes this entire run to daylight.
+        const auto& profile = info.profile;
+        const bool crack = profile.shape == features::MouthShape::Fissure;
+        const bool hill = profile.shape == features::MouthShape::Hillside;
+        const double run = profile.length;
+        const int drop = std::min(info.mouthSurfaceY - info.deepY,
+                                  int(run * (hill ? .17 : .38)));
+        input.startX = info.mouthX + run * info.dx;
+        input.startZ = info.mouthZ + run * info.dz;
+        input.startFloor = info.mouthSurfaceY - drop;
+        std::vector<PathVertex> apron;
+        for (int i = 0; i <= profile.length; ++i) {
+            const double t = i / run;
+            const double kink = crack ? 1.25 * std::sin(3 * Pi * t) : 0;
+            apron.push_back(
+                {info.mouthX + i * info.dx - kink * info.dz,
+                 info.mouthZ + i * info.dz + kink * info.dx,
+                 info.mouthSurfaceY - drop * t,
+                 lerp(profile.halfWidth, tuning::EntranceHalfWidth, t),
+                 crack ? WORLD_HEIGHT_Y : profile.height});
+        }
+        addCorridorShape(out, info.mouthX, info.mouthZ, std::move(apron),
+                         tuning::WallNoiseAmplitude, true, node.seed);
         input.endX = info.deepX;
         input.endZ = info.deepZ;
         input.endFloor = info.deepY;
@@ -724,18 +785,18 @@ struct CaveSampler::Impl {
         std::map<uint64_t, DeepAnchor> ownerAnchors;
         for (const auto& node : ownerPlan.nodes) {
             if (node.kind == CaveNodeKind::Entrance) {
-                addEntranceShape(out, node);
-                const DeepAnchor anchor = nodeAnchor(node);
-                if (anchor.valid) ownerAnchors.emplace(node.id, anchor);
+                const auto info = entranceInfo(node);
+                if (!info.valid) continue;
+                addEntranceShape(out, node, info);
+                ownerAnchors.emplace(node.id, DeepAnchor{info.deepX, info.deepZ,
+                                                         info.deepY, true});
             } else {
                 addChamberShape(out, node);
                 ownerAnchors.emplace(node.id, nodeAnchor(node));
             }
         }
 
-        // Local links inside one canonical region: nearest neighbours form the
-        // main internal graph, with occasional extra branches and vertical
-        // links between stacked nodes.
+        // Only admitted mouths participate in local links.
         struct LocalNode {
             const CaveNode* node = nullptr;
             DeepAnchor anchor{};
@@ -746,11 +807,9 @@ struct CaveSampler::Impl {
             if (found == ownerAnchors.end() || !found->second.valid) continue;
             local.push_back({&node, found->second});
         }
-        std::set<std::pair<size_t, size_t>> edges;
         const auto addEdge = [&](size_t a, size_t b) {
             if (a == b) return;
             if (a > b) std::swap(a, b);
-            if (!edges.emplace(a, b).second) return;
             const LocalNode& first = local[a];
             const LocalNode& second = local[b];
             const uint64_t pairKey =
@@ -834,8 +893,7 @@ struct CaveSampler::Impl {
                              input.seed, false);
         }
 
-        // Owned cross-region connections. Connections whose endpoint is an
-        // entrance start at the entrance's deep anchor, matching its route.
+        // Cross-region trunks link interior nodes. Mouths join locally.
         std::map<uint64_t, CaveRegionPlan> plans;
         const auto planAt = [&](int rx, int rz) -> const CaveRegionPlan& {
             const uint64_t key = packNodeRegion(rx, rz);
@@ -1398,7 +1456,10 @@ struct Fields::State {
                   y, water.wet() ? water.topTile() : -1,
                   terrain.cliff(x, z).present || terrain.glacierAt(x, z),
                   volcano.lavaTopY >= 0, volcano.vent};
-          }) {}
+          }) {
+        if (world.featureContext)
+            sampler.impl_->catalog = world.featureContext->catalog.get();
+    }
     struct Probe {
         TerrainNeighborhood data;
         TerrainSampler terrain;
@@ -1438,6 +1499,11 @@ struct Fields::State {
 
 Fields::Fields(const World& world) : state(std::make_unique<State>(world)) {}
 Fields::~Fields() = default;
+int Fields::entranceFeature(const CaveNode& node) const {
+    const auto info = state->sampler.impl_->entranceInfo(node);
+    State::probe.reset();
+    return info.valid ? info.feature : -1;
+}
 const CavePlanner& Fields::planner() const { return state->plan; }
 std::shared_ptr<const CaveChunkField> Fields::chunk(int x, int z) const {
     const auto key = uint64_t(unsigned(x)) << 32 | unsigned(z);

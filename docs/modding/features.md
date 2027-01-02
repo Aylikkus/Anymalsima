@@ -897,3 +897,26 @@ For example, setting `fade_regions` to 0.5 and `cooling_fraction` to 0.25
 moves the core temperature one quarter of the way toward the world minimum.
 A quarter of a region beyond the core edge, that cooling is halved.
 Removing the definition disables the operation for new worlds.
+
+## Cave entrances
+
+Each file in `assets/data/features/caves/` defines one possible mouth. Copy
+one, give it a new namespaced ID and rerun `python3 generate_assets.py`.
+The planner rolls once per region near a cave network. It excludes wet or
+protected sites and picks among eligible profiles by relative weight. These
+are individual sites, so they do not mark the whole region for climate or
+vegetation filters. Leave out regional placement rules.
+
+| Field inside `cave_entrance` | Meaning |
+| --- | --- |
+| `shape` | `steps` descends on a narrow grade, `fissure` cuts an open winding trench, and `hillside` faces into rising ground. |
+| `weight` | Integer from 1 to 1000. Twice the weight gives twice the chance among eligible profiles. |
+| `half_width` | 1.25–5 tiles from the centre to the opening edge, tapering into the passage. |
+| `height` | 4–12 tiles of nominal headroom. The fissure opens to the sky along its run. |
+| `length` | 6–28 tiles before the passage winds towards its underground junction. |
+
+A hillside must rise at least three tiles at one of the eight uphill probes.
+All profiles use the same stepped traversal and need no placed ladder item.
+The finished creation atlas uses the mouth's tile position. Use the shared
+`"style": "cave"` in both atlas views, or supply custom textures. Atlas art
+can change independently of the world's saved shape and dimensions.

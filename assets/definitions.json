@@ -226,6 +226,9 @@
     {
       "type": "features",
       "files": [
+        "assets/data/features/caves/fissure.json",
+        "assets/data/features/caves/hillside.json",
+        "assets/data/features/caves/steps.json",
         "assets/data/features/landforms/badlands.json",
         "assets/data/features/landforms/cliff.json",
         "assets/data/features/landforms/crater.json",

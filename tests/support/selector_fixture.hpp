@@ -30,7 +30,8 @@ inline std::shared_ptr<const features::Catalog> selectorFixture() {
                 doc.erase("materials");
                 doc.erase("soil_effects");
                 doc.erase("effects");
-                if (!doc.contains("placement") && !doc.contains("landform"))
+                if (!doc.contains("placement") && !doc.contains("landform") &&
+                    !doc.contains("cave_entrance"))
                     continue;
                 definitions.push_back(features::parse(file, doc.dump()));
             }

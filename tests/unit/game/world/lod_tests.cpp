@@ -16,6 +16,7 @@
 #include "world/lod/cave_mesh.hpp"
 #include "world/lod/detail_coverage.hpp"
 #include "world/lod/lod_cover.hpp"
+#include "world/preview/preview_symbols.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
 #include "world/topology/surface_topology.hpp"
@@ -1895,6 +1896,46 @@ TEST(lod_camera_keeps_precision_at_far_world_corner) {
     // A float eye would round both positions to the same 1/64-tile value.
     CHECK(after[12] != before[12]);
     CHECK(after[14] != before[14]);
+}
+
+TEST(cavern_atlas_openings) {
+    auto world = worldForLod(16, 16);
+    for (auto& r : world.regions)
+        if ((r.coord.x + r.coord.y) % 2) r.land_height_m += 72;
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.genSettings.seed = 4242;
+    auto catalog = world.featureContext->catalog;
+    CHECK(catalog->entrances.size() == 3);
+    auto marks = preview_symbols::collectFeatureSymbols(world, catalog.get());
+    world.ensureCaverns();
+    test::Assets assets;
+    SurfaceSampler surface(world, assets);
+    std::set<std::string> styles;
+    for (const auto& mark : marks) {
+        if (!mark.featureKey.starts_with("base:cave_")) continue;
+        styles.insert(mark.featureKey);
+        CHECK(mark.topDown.image && mark.side.image == mark.topDown.image);
+        int x = int(mark.x), z = int(mark.z);
+        auto air = world.caverns->column(x, z);
+        CHECK(air.containsAir(surface.height(x, z)));
+        auto plan = world.caverns->planner().regionPlan(x / 128, z / 128);
+        CHECK(std::ranges::any_of(plan.nodes, [&](const auto& node) {
+            return node.id == mark.owner &&
+                   world.caverns->entranceFeature(node) ==
+                       int(*catalog->findFeature(mark.featureKey));
+        }));
+    }
+    CHECK(styles.size() == 3);
+    auto invalid =
+        Json::parse(catalog->snapshot.at(catalog->entrances.front().first));
+    invalid["cave_entrance"]["weight"] = 0;
+    bool rejected = false;
+    try {
+        features::parse("invalid.json", invalid.dump());
+    } catch (const std::exception&) {
+        rejected = true;
+    }
+    CHECK(rejected);
 }
 
 TEST(cavern_mesh_stacked_light_and_seal) {

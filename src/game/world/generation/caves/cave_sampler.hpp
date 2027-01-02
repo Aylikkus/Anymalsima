@@ -144,6 +144,7 @@ class CaveSampler {
     CaveColumnAir column(int64_t x, int64_t z) const;
 
    private:
+    friend class Fields;
     struct Impl;
     std::unique_ptr<Impl> impl_;
     const CavePlanner& planner_;
@@ -160,6 +161,8 @@ class Fields {
     // Fast surface rejection: only columns near an entrance mouth can have
     // roof-opening air at the generated surface.
     bool entrance(int x, int z, int surface) const;
+    // Resolved catalog ID for an open entrance, or -1 for a rejected site.
+    int entranceFeature(const CaveNode& node) const;
     const CavePlanner& planner() const;
 
    private:
